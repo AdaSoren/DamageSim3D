@@ -1,0 +1,108 @@
+using System.Numerics;
+using DamageSim3D.Core.Geometry;
+
+namespace DamageSim3D.Core.Model;
+
+public enum PlateKind
+{
+    Hull,
+    Bulkhead,
+}
+
+/// <summary>One armour/structure triangle with its own material and thickness.</summary>
+public readonly record struct Plate(
+    int Index,
+    Vector3 A,
+    Vector3 B,
+    Vector3 C,
+    Vector3 Normal,
+    PlateKind Kind,
+    ArmourZone Zone,
+    ArmourMaterial Material,
+    float ThicknessMm,
+    string Name)
+{
+    public Vector3 Centroid => (A + B + C) / 3f;
+    public Aabb Bounds => Aabb.Empty.Union(A).Union(B).Union(C);
+    public float Area => Vector3.Cross(B - A, C - A).Length() * 0.5f;
+    public float RhaThicknessMm => ThicknessMm * Materials.Get(Material).RhaFactor;
+}
+
+public enum Compartment
+{
+    Bow,
+    Midship,
+    Engineering,
+}
+
+/// <summary>An internal module hitbox (axis-aligned box in ship coordinates).</summary>
+public sealed record Module(
+    int Index,
+    ComponentSpec Spec,
+    Aabb Box,
+    Compartment Compartment)
+{
+    public string Id => Spec.Id;
+    public string Name => Spec.Name;
+    public ComponentCategory Category => Spec.Category;
+    public float MaxHp => Spec.Hp;
+
+    /// <summary>Density of the module's contents (kg/m³), from its own mass and the box volume.</summary>
+    public float FillDensityKgM3 => Box.Volume > 0 ? Spec.MassKg / Box.Volume : Spec.DensityKgM3;
+
+    /// <summary>RHA-equivalent mm absorbed per metre of path through this module (dense reactors/engines absorb more than fuel/cargo).</summary>
+    public float RhaMmPerMetre
+    {
+        get
+        {
+            float structure = Category switch
+            {
+                ComponentCategory.Reactor => 0.16f,
+                ComponentCategory.Engine => 0.14f,
+                ComponentCategory.Magazine => 0.10f,
+                ComponentCategory.Weapon => 0.10f,
+                ComponentCategory.Bridge => 0.06f,
+                ComponentCategory.Sensor => 0.05f,
+                ComponentCategory.Structure => 0.06f,
+                ComponentCategory.FuelTank => 0.03f,
+                ComponentCategory.Cargo => 0.04f,
+                _ => 0.05f,
+            };
+            return MathF.Min(FillDensityKgM3, 9000f) / 7850f * 1000f * structure;
+        }
+    }
+}
+
+/// <summary>The built 3D ship: hull + bulkhead plates, module boxes and the acceleration structure.</summary>
+public sealed class ShipModel
+{
+    public ShipSpec Spec { get; }
+    public IReadOnlyList<Plate> Plates { get; }
+    public IReadOnlyList<Module> Modules { get; }
+    public IReadOnlyList<float> BulkheadStations { get; }
+    public Bvh3D Bvh { get; }
+    public Aabb Bounds { get; }
+    public int HullPlateCount { get; }
+
+    /// <summary>Hull mesh as an indexed vertex list (for watertightness checks and rendering).</summary>
+    public IReadOnlyList<Vector3> HullVertices { get; }
+    public IReadOnlyList<(int A, int B, int C)> HullIndices { get; }
+
+    public ShipModel(ShipSpec spec, IReadOnlyList<Plate> plates, IReadOnlyList<Module> modules, IReadOnlyList<float> bulkheadStations,
+        IReadOnlyList<Vector3> hullVertices, IReadOnlyList<(int, int, int)> hullIndices)
+    {
+        Spec = spec;
+        Plates = plates;
+        Modules = modules;
+        BulkheadStations = bulkheadStations;
+        HullVertices = hullVertices;
+        HullIndices = hullIndices;
+        HullPlateCount = plates.Count(p => p.Kind == PlateKind.Hull);
+        var b = Aabb.Empty;
+        foreach (var v in hullVertices) b = b.Union(v);
+        Bounds = b;
+        Bvh = Bvh3D.Build(plates, modules);
+    }
+
+    public float BoundingRadius => Bounds.Size.Length() * 0.5f;
+}

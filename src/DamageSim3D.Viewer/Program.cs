@@ -1,0 +1,120 @@
+using System.Diagnostics;
+using System.Numerics;
+using DamageSim3D.Core.Ballistics;
+using DamageSim3D.Core.Model;
+using DamageSim3D.Viewer;
+using ImGuiNET;
+using SDL3;
+
+if (args.Contains("--smoke"))
+    return Smoke.Run();
+
+int maxFrames = -1;
+int fi = Array.IndexOf(args, "--frames");
+if (fi >= 0 && fi + 1 < args.Length) maxFrames = int.Parse(args[fi + 1]);
+string? screenshot = null;
+int si = Array.IndexOf(args, "--screenshot");
+if (si >= 0 && si + 1 < args.Length) { screenshot = args[si + 1]; if (maxFrames < 0) maxFrames = 90; }
+
+if (!SDL.Init(SDL.InitFlags.Video))
+{
+    Console.Error.WriteLine($"SDL_Init failed: {SDL.GetError()}");
+    return 1;
+}
+if (!SDL.CreateWindowAndRenderer("DamageSim3D — X-Ray Hit-Cam", 1600, 950, SDL.WindowFlags.Resizable | SDL.WindowFlags.HighPixelDensity,
+        out nint window, out nint renderer))
+{
+    Console.Error.WriteLine($"Window/renderer creation failed: {SDL.GetError()}");
+    SDL.Quit();
+    return 1;
+}
+SDL.SetRenderVSync(renderer, 1);
+SDL.StartTextInput(window);
+
+var ctx = ImGui.CreateContext();
+ImGui.SetCurrentContext(ctx);
+unsafe { ImGui.GetIO().NativePtr->IniFilename = null; }
+ImGui.StyleColorsDark();
+var style = ImGui.GetStyle();
+style.WindowRounding = 4f;
+style.FrameRounding = 3f;
+var backend = new ImGuiSdl3Backend(window, renderer);
+var app = new ViewerApp();
+if (screenshot != null) app.PrepareDemo();
+else app.Fire(1);
+
+bool running = true;
+int frame = 0;
+var clock = Stopwatch.StartNew();
+double last = 0;
+while (running)
+{
+    while (SDL.PollEvent(out SDL.Event e))
+    {
+        var t = (SDL.EventType)e.Type;
+        if (t == SDL.EventType.Quit || t == SDL.EventType.WindowCloseRequested) running = false;
+        backend.ProcessEvent(e);
+    }
+    double now = clock.Elapsed.TotalSeconds;
+    float dt = (float)Math.Clamp(now - last, 0.0, 0.1);
+    last = now;
+
+    backend.NewFrame();
+    ImGui.NewFrame();
+    app.Frame(dt);
+    ImGui.Render();
+
+    SDL.SetRenderDrawColor(renderer, 10, 12, 18, 255);
+    SDL.RenderClear(renderer);
+    backend.Render(ImGui.GetDrawData());
+    if (screenshot != null && frame == maxFrames - 1)
+    {
+        nint surf = SDL.RenderReadPixels(renderer, null);
+        if (surf != 0 && SDL.SaveBMP(surf, screenshot)) Console.WriteLine($"Saved screenshot to {screenshot}");
+        else Console.Error.WriteLine($"Screenshot failed: {SDL.GetError()}");
+        if (surf != 0) SDL.DestroySurface(surf);
+    }
+    SDL.RenderPresent(renderer);
+
+    frame++;
+    if (maxFrames > 0 && frame >= maxFrames) running = false;
+}
+
+Console.WriteLine($"Viewer closed after {frame} frames; {app.State.ShotsFired} shots fired at {app.Ship.Spec.Name}.");
+backend.Dispose();
+ImGui.DestroyContext(ctx);
+SDL.DestroyRenderer(renderer);
+SDL.DestroyWindow(window);
+SDL.Quit();
+return 0;
+
+/// <summary>Headless check: every preset × every warhead, prints a table, fails on anything implausible.</summary>
+internal static class Smoke
+{
+    public static int Run()
+    {
+        var solver = new BallisticSolver3D();
+        int failures = 0;
+        // JIT warm-up so the µs column reflects steady-state solve cost.
+        var warmShip = ShipLayout3DBuilder.Build(ShipPresets.Xerxes());
+        var warmState = new ShipDamageState(warmShip);
+        for (int i = 0; i < 300; i++)
+            solver.Fire(warmShip, warmState, new ShotRequest(WeaponPresets.All[i % WeaponPresets.All.Count], i * 37f, (i % 9) * 5f - 20f, Vector3.Zero, (ulong)i));
+        Console.WriteLine($"{"Ship",-28} {"Warhead",-34} {"Verdict",-16} {"Angle",6} {"Nom",5} {"LOS",5} {"Spall",5} {"Burst",5} {"Mods",4} {"µs",7}");
+        foreach (var spec in ShipPresets.All)
+        {
+            var ship = ShipLayout3DBuilder.Build(spec);
+            foreach (var p in WeaponPresets.All)
+            {
+                var state = new ShipDamageState(ship);
+                var r = solver.Fire(ship, state, new ShotRequest(p, 75f, 10f, Vector3.Zero, 42));
+                var f = r.FirstImpact;
+                Console.WriteLine($"{spec.Name,-28} {p.Name,-34} {r.Verdict,-16} {f?.AngleDeg ?? 0,6:F1} {f?.NominalMm ?? 0,5:F0} {f?.EffectiveMm ?? 0,5:F0} " +
+                                  $"{r.SpallFragmentCount,5} {r.BurstFragmentCount,5} {r.DamagedModules.Count(),4} {r.SolveMicroseconds,7:F1}");
+                if (r.Verdict == ShotVerdict.Miss) failures++;
+            }
+        }
+        Console.WriteLine(failures == 0 ? "SMOKE OK" : $"SMOKE FAILED ({failures} misses)");
+        return failures == 0 ? 0 : 2;
+    }
+}

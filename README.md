@@ -1,0 +1,106 @@
+# DamageSim3D
+
+A standalone C# prototype of armour-penetration-style 3D ballistics against Pulsar4X-style ships, with an interactive X-ray
+hit-cam viewer.
+
+![X-ray hit-cam](docs/xray-hitcam.png)
+
+## Solution layout
+
+| Project | What it is |
+|---|---|
+| `src/DamageSim3D.Core` | Pure C#, no UI dependencies, deterministic. Ship auto-builder, BVH and ballistic solver. |
+| `src/DamageSim3D.Viewer` | SDL3 + Dear ImGui desktop viewer: 3D X-ray viewport, slow-motion hit-cam, control and breakdown panels. |
+| `tests/DamageSim3D.Tests` | xUnit tests: geometry, physics, warheads, determinism, performance. |
+
+## Build, test and run
+
+Use the system .NET 10 SDK (`/usr/bin/dotnet`):
+
+```sh
+/usr/bin/dotnet build -c Release
+/usr/bin/dotnet test  -c Release
+/usr/bin/dotnet run --project src/DamageSim3D.Viewer -c Release
+```
+
+Viewer command-line options:
+
+- `--smoke` runs a headless check: every preset against every warhead, printed as a table. It needs no window and exits 0 when all is well.
+- `--frames N` quits after N frames.
+- `--screenshot out.bmp` renders a demo APHE shot, saves the framebuffer and quits.
+
+### Viewer controls
+
+- **Viewport:** left-drag orbits, right-drag (or middle-drag) pans, the wheel zooms, Space plays or pauses. The **Front**, **Side**, **Top**, **Iso** and **Follow-Impact** buttons set the view.
+- **Ship:** choose a preset (Xerxes destroyer, Tachi corvette, Leonidas cruiser, Tynan heavy gunship). The panel shows hull dimensions, armour per zone (nominal and RHA-equivalent) and BVH statistics.
+- **Weapon / Warhead:** Railgun AP, Autocannon AP, APHE, HEAT, HESH or HE. Calibre, mass, velocity, length, material, filler, fuse sensitivity and delay, HEAT jet and HESH rating can all be edited.
+- **Aim & Fire:** set azimuth (0 = from the bow, 90 = from port), elevation, and the aim point (X along the hull, Z vertical, Y lateral). **Fire 1** fires one shot. **Fire 10** fires a salvo scattered by the spread setting. **Random salvo** fires 10 shots from random directions. **Reset Ship** repairs the ship. Damage accumulates until you reset.
+- **Hit-cam bar:** play/pause, replay, timeline scrubber (in milliseconds of simulated time) and speed. At 1x a shot plays out over about 4 s.
+- **Shot Breakdown:**
+  - the verdict, the plate that was hit, impact angle, nominal and effective (LOS) thickness, available penetration, and the velocity drop
+  - how many of the 9 volumetric rays touched the plate, and whether the hit was on a seam or edge
+  - spall and burst fragment counts, and solve time in µs
+  - a chronological event table, and the modules hit with HP before and after
+  - cumulative ship status: module health bars, fires, leaks and ammo detonations
+
+### Linux native libraries
+
+The SDL3 and cimgui native builds on NuGet for ImGui.NET 1.91.x and SDL3-CS.Native 3.2.20 or later need glibc 2.38. Ubuntu 22.04 has 2.35. So the viewer uses:
+
+- **SDL3-CS 3.3.7** for the managed bindings, from NuGet.
+- **`native/linux-x64/libSDL3.so`**: SDL 3.5.0, built for glibc 2.29. It is the same library that Pulsar4X.Client ships for this machine. SDL is zlib-licensed. It is copied next to the executable on Linux.
+- **ImGui.NET 1.90.1.1**, whose linux-x64 cimgui needs glibc 2.29.
+
+On other operating systems the project falls back to the `SDL3-CS.Native` NuGet package.
+
+## Core design
+
+### `ShipLayout3DBuilder`
+
+The builder works from a `ShipSpec`: hull length, beam and height; five armour zones (material and mm); and the components (id, name, category, mass, volume, HP). From that it builds:
+
+- **Hull:** 7 octagonal cross-section rings, a pointed bow tip and a transom cap. The bow is sloped and the stern tapered, and the upper and lower belt plates are angled (glacis). The mesh is indexed and watertight: every edge is shared by exactly two triangles, the winding is consistent, and normals point outward. Each triangle carries a zone, material, thickness and name, for example "Broadside port belt".
+- **Bulkheads:** four transverse plates (aft, engineering/midship, midship/bow, forward collision), made of structural steel.
+- **Modules:** axis-aligned boxes packed into three compartments and three lanes per compartment, with no overlaps.
+  - Fore to aft: sensors and fire control, weapons, and the bridge sit forward; magazines, fuel, cargo and crew sit midships; reactors and engines sit aft.
+  - Reactors, magazines, the bridge and sensors ride the centre lane. Fuel, cargo, crew, engines and weapons go outboard.
+- **BVH:** one hierarchy over the hull triangles, bulkheads and module boxes. It uses median splits and leaves of 4 or fewer primitives. `RaycastAll` returns hits sorted by distance and allocates nothing.
+
+The presets copy the component lists and armour materials of the Pulsar4X Expanse Flashpoint designs (`GameData/scenarios/expanse-flashpoint/designs/shipDesigns.json`). Pulsar's armour thickness value is scaled by 15 to give a belt in mm. Zone multipliers are bow 1.4, belt 1.0, deck 0.7, keel 0.6 and stern 0.5. Masses, volumes and hull sizes are estimates for the prototype.
+
+### `BallisticSolver3D`
+
+- **Obliquity:** the solver finds the exact impact point, plate normal and angle θ. Effective thickness is `t_eff = t·k_mat / cos θ`, with cos θ clamped at 0.1. Overmatch (calibre ≥ 3× plate thickness) removes the slope bonus and prevents ricochets. Between 1× and 3× calibre the slope bonus is reduced partially.
+- **Volumetric shell:** a centre ray plus 8 rim rays (one shell radius out) sample the plate. The shell is resolved against the thickest LOS armour it touches, which catches seams and plate kinks. If the centre ray misses, a rim hit counts as an edge graze.
+- **Ricochet:** each round has a window of impact angles (for example 70–80° for steel AP). Within the window the ricochet chance rises linearly and is rolled with a seeded RNG. A ricochet reflects the shell with most of the normal component damped, keeps 60–90% of its speed, and the bounce is traced further (up to 3).
+- **Penetration:** De Marre (steel K=2400, tungsten K=1900), capped by a long-rod hydrodynamic limit so railgun slugs stay physical. APHE loses some penetration to its filler.
+  - Residual velocity after a plate is `v_r = √(v² − v_bl²)`, where `v_bl` is found by bisecting the penetration curve.
+  - Modules absorb penetration in proportion to path length and fill density. Reactors and engines absorb far more than fuel tanks or cargo.
+  - Steel AP is normalised by up to 4° after perforating a plate.
+  - A non-penetrating hit becomes a shatter above the round's shatter velocity.
+- **Spall:** every perforated plate except the exit plate throws a seeded cone of fragments, each with mass, speed and penetration. Thicker plates relative to calibre, and hypervelocity hits, give wider cones. Fragments damage modules, can pass through bulkheads if they have the penetration, and stop at the outer hull.
+- **APHE:** the fuse arms when a plate's t_eff is at least the fuse sensitivity. After the fuse delay distance (or when the shell is stopped) the shell bursts. The burst is a spherical fragment cloud (70% uniform, 30% in a forward cone) plus overpressure, which is reduced by plates between the burst and a module. An unarmed APHE that fails to penetrate explodes outside.
+- **HEAT:** contact fuse. A narrow jet runs along the impact axis. It consumes plates (t_eff), loses penetration through modules and with stand-off distance, and is followed by a tight 10° spall cone.
+- **HESH:** works if the plate's lightly angle-weighted thickness is within the HESH rating. It throws an inner-face scab cone of 45° inward along the plate normal, without perforating the plate.
+- **HE:** the blast breaches plates up to `10.5·√TNT` mm RHA, throwing internal fragments plus overpressure. Otherwise the damage stays outside: blast and fragments hit exposed weapon and sensor mounts nearby.
+- **Hazards:**
+  - Fuel tanks leak and can catch fire.
+  - A magazine can cook off, chance-based on the hit and on accumulated damage. A cook-off is a chained detonation that damages neighbouring modules.
+  - A destroyed reactor is reported as a containment breach.
+  - Module state goes Intact → Damaged → Destroyed and accumulates across shots in `ShipDamageState`.
+- **`HitReplay3D`** records:
+  - timestamped segments for the shell, ricochets, spall, burst fragments, the HEAT jet, HESH scab, HE fragments and detonations
+  - events with plate name, angle, nominal and effective mm, penetration, a penetrated flag, and velocity before and after
+  - module hits with HP before and after, a destroyed flag and the source
+  - the volumetric sample count, fragment counts, and solve time in µs
+
+  `ToDeterministicBytes()` serialises everything except the wall-clock time, so the same seed gives byte-identical output.
+
+## Performance
+
+`PerformanceTests` fires 1000 shots at a Xerxes, mixing all six warheads with random directions and aim points and
+accumulating damage. In Release this averages about **50 µs per shot**, including all fragment tracing (around 35 fragments per shot).
+
+## Units and axes
+
+Distances are in metres, armour and calibre in mm, mass in kg and speed in m/s. Ship axes are +X bow, +Y port, +Z up, with the origin at the hull centre.

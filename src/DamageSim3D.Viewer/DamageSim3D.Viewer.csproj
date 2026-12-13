@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>DamageSim3D.Viewer</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Fully optimised JIT from the first call, so per-shot solve times shown in the UI are steady-state. -->
+    <TieredCompilation>false</TieredCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SDL3-CS" Version="3.3.7" />
+    <!-- ImGui.NET 1.90.1.1: its linux-x64 cimgui needs only glibc 2.29 (1.91.x needs 2.38, newer than Ubuntu 22.04's 2.35). -->
+    <PackageReference Include="ImGui.NET" Version="1.90.1.1" />
+    <!-- On Linux the NuGet SDL3 native (3.2.20+) needs glibc 2.38, so we ship SDL 3.5.0 built for glibc 2.29
+         (the same libSDL3.so Pulsar4X.Client uses on this machine). Other platforms use the NuGet native. -->
+    <PackageReference Include="SDL3-CS.Native" Version="3.3.7" Condition="!$([MSBuild]::IsOSPlatform('Linux'))" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <None Include="native/linux-x64/libSDL3.so" Link="libSDL3.so" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DamageSim3D.Core\DamageSim3D.Core.csproj" />
+  </ItemGroup>
+</Project>

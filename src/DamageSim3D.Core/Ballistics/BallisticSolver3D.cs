@@ -1,0 +1,819 @@
+using System.Diagnostics;
+using System.Numerics;
+using DamageSim3D.Core.Geometry;
+using DamageSim3D.Core.Model;
+
+namespace DamageSim3D.Core.Ballistics;
+
+/// <summary>
+/// One shot at the ship. Azimuth is where the shot comes FROM, around the ship's vertical axis: 0° = dead ahead of the
+/// bow, 90° = from port, 180° = from astern, 270° = from starboard. Elevation &gt; 0 = plunging from above.
+/// <see cref="AimPoint"/> is in ship coordinates (+X bow, +Y port, +Z up).
+/// </summary>
+public sealed record ShotRequest(ProjectileSpec Projectile, float AzimuthDeg, float ElevationDeg, Vector3 AimPoint, ulong Seed)
+{
+    public Vector3 Direction
+    {
+        get
+        {
+            float az = AzimuthDeg * MathF.PI / 180f, el = ElevationDeg * MathF.PI / 180f;
+            var from = new Vector3(MathF.Cos(az) * MathF.Cos(el), MathF.Sin(az) * MathF.Cos(el), MathF.Sin(el));
+            return Vector3.Normalize(-from);
+        }
+    }
+}
+
+/// <summary>Geometry of a shell striking one plate.</summary>
+public readonly record struct PlateImpact(
+    float AngleDeg, float CosAngle, float NominalMm, float RhaMm, float EffectiveMm, bool Overmatch, bool FromOutside);
+
+/// <summary>
+/// armour-penetration-style 3D ballistics: volumetric impact sampling, obliquity / effective thickness, overmatch, ricochet,
+/// De Marre penetration with residual velocity, module absorption, spall cones, APHE fuse/burst, HEAT jets, HESH scabbing,
+/// HE blast, and secondary hazards (fuel fires, ammo detonations). Deterministic for a given seed.
+/// Not thread-safe: use one solver per thread (it keeps scratch buffers to stay allocation-light).
+/// </summary>
+public sealed class BallisticSolver3D
+{
+    public const int MaxRicochets = 3;
+    public const float MinCos = 0.1f;
+    private const float Eps = 1e-3f;
+    private const float JetSpeed = 7000f;
+
+    private readonly List<RayHit> _shellHits = new(64);
+    private readonly List<RayHit> _fragHits = new(64);
+    private readonly Queue<(int Module, float Time)> _detonations = new();
+
+    private ShipModel _ship = null!;
+    private ShipDamageState _state = null!;
+    private HitReplay3D _replay = null!;
+    private ProjectileSpec _p = null!;
+    private DetRng _rng;
+
+    // ---------------------------------------------------------------- public helpers
+
+    /// <summary>Line-of-sight thickness t / cos θ (cos clamped at <see cref="MinCos"/>).</summary>
+    public static float EffectiveThickness(float thicknessMm, float angleDeg) =>
+        thicknessMm / MathF.Max(MathF.Cos(angleDeg * MathF.PI / 180f), MinCos);
+
+    /// <summary>Impact geometry of a round of <paramref name="calibreMm"/> travelling along <paramref name="dir"/> onto <paramref name="plate"/>.</summary>
+    public static PlateImpact ComputeImpact(in Plate plate, Vector3 dir, float calibreMm, bool allowOvermatch = true)
+    {
+        float dot = Vector3.Dot(dir, plate.Normal);
+        float cos = Math.Clamp(MathF.Abs(dot), 0f, 1f);
+        float angle = MathF.Acos(cos) * 180f / MathF.PI;
+        float rha = plate.RhaThicknessMm;
+        float ratio = plate.ThicknessMm > 0 ? calibreMm / plate.ThicknessMm : 99f;
+        bool overmatch = allowOvermatch && ratio >= 3f;
+        // Partial normalisation between 1x and 3x calibre/thickness; full overmatch ignores the slope.
+        float slopeScale = !allowOvermatch || ratio <= 1f ? 1f : Math.Clamp((3f - ratio) / 2f, 0f, 1f);
+        float eff = EffectiveThickness(rha, angle * slopeScale);
+        bool fromOutside = plate.Kind == PlateKind.Hull ? dot < 0f : true;
+        return new PlateImpact(angle, cos, plate.ThicknessMm, rha, eff, overmatch, fromOutside);
+    }
+
+    /// <summary>Probability of a ricochet at <paramref name="angleDeg"/> for this round (0 below the window, 1 above).</summary>
+    public static float RicochetProbability(ProjectileSpec p, float angleDeg)
+    {
+        var (min, max) = p.RicochetWindow;
+        if (angleDeg <= min) return 0f;
+        if (angleDeg >= max) return 1f;
+        return (angleDeg - min) / (max - min);
+    }
+
+    // ---------------------------------------------------------------- entry point
+
+    public HitReplay3D Fire(ShipModel ship, ShipDamageState state, ShotRequest shot)
+    {
+        long start = Stopwatch.GetTimestamp();
+        _ship = ship; _state = state; _p = shot.Projectile;
+        _rng = new DetRng(shot.Seed);
+        _detonations.Clear();
+        var dir = shot.Direction;
+        var origin = shot.AimPoint - dir * (ship.BoundingRadius + 15f);
+        _replay = new HitReplay3D
+        {
+            Seed = shot.Seed, ProjectileName = _p.Name, Warhead = _p.Warhead, Origin = origin, Direction = dir,
+        };
+
+        if (_p.IsKinetic) SolveKinetic(origin, dir);
+        else SolveContactFused(origin, dir);
+
+        ProcessDetonations();
+        if (_replay.Events.Count > 1)
+        {
+            // Chronological (stable: same-time events keep solve order).
+            var ordered = _replay.Events.OrderBy(e => e.Time).ToList();
+            _replay.Events.Clear();
+            _replay.Events.AddRange(ordered);
+        }
+        state.ShotsFired++;
+        _replay.SolveMicroseconds = Stopwatch.GetElapsedTime(start).TotalMilliseconds * 1000.0;
+        var r = _replay;
+        _replay = null!; _ship = null!; _state = null!; _p = null!;
+        return r;
+    }
+
+    // ---------------------------------------------------------------- shell path bookkeeping
+
+    private Vector3 _segStart;
+    private float _time;
+    private SegmentKind _segKind;
+
+    private void Emit(Vector3 to, float speed)
+    {
+        float d = Vector3.Distance(_segStart, to);
+        float t1 = _time + d / MathF.Max(speed, 1f);
+        if (d > 1e-5f) _replay.Segments.Add(new ReplaySegment(_segKind, _segStart, to, _time, t1));
+        _time = t1;
+        _segStart = to;
+    }
+
+    private void SetFirstImpact(ReplayEvent e, ShotVerdict verdict)
+    {
+        if (_replay.FirstImpact != null) return;
+        _replay.FirstImpact = e;
+        _replay.Verdict = verdict;
+    }
+
+    // ---------------------------------------------------------------- kinetic (AP / APHE)
+
+    private void SolveKinetic(Vector3 pos, Vector3 dir)
+    {
+        var p = _p;
+        float v = p.VelocityMs;
+        _segStart = pos; _time = 0f; _segKind = SegmentKind.Shell;
+        int ricochets = 0, lastPlate = -1;
+        bool armed = false, entered = false, exited = false;
+        float fuseRemaining = float.PositiveInfinity;
+        float maxRange = _ship.BoundingRadius * 2f + 40f;
+        var bvh = _ship.Bvh;
+
+        for (int step = 0; step < 128; step++)
+        {
+            bvh.RaycastAll(pos, dir, 1e-4f, maxRange, _shellHits);
+            if (step == 0 && !_shellHits.Exists(h => h.Kind == HitKind.Plate) && TryEdgeGraze(ref pos, dir))
+            {
+                _segStart = pos;
+                bvh.RaycastAll(pos, dir, 1e-4f, maxRange, _shellHits);
+            }
+
+            bool redirected = false, done = false;
+            for (int hi = 0; hi < _shellHits.Count && !redirected && !done; hi++)
+            {
+                var hit = _shellHits[hi];
+                if (hit.Kind == HitKind.Plate && hit.Index == lastPlate && hit.T < 0.01f) continue;
+
+                // Fuse completes in free flight before this hit?
+                if (armed && fuseRemaining <= hit.T)
+                {
+                    var bp = pos + dir * fuseRemaining;
+                    Emit(bp, v);
+                    ApheBurst(bp, dir, _time);
+                    done = true;
+                    break;
+                }
+
+                if (hit.Kind == HitKind.Module)
+                {
+                    if (!entered) continue;
+                    var module = _ship.Modules[hit.Index];
+                    float enter = hit.T;
+                    float exit = MathF.Min(hit.TExit, armed ? fuseRemaining : float.PositiveInfinity);
+                    if (exit <= enter) continue;
+                    Emit(pos + dir * enter, v);
+                    float path = exit - enter;
+                    float penBefore = p.PenetrationAt(v);
+                    float absorb = module.RhaMmPerMetre * path;
+                    float vAfter;
+                    bool stopped = false;
+                    Vector3 endPoint;
+                    if (absorb >= penBefore)
+                    {
+                        float frac = penBefore / MathF.Max(absorb, 1e-6f);
+                        endPoint = pos + dir * (enter + path * frac);
+                        vAfter = 0f;
+                        stopped = true;
+                    }
+                    else
+                    {
+                        vAfter = p.VelocityForPenetration(penBefore - absorb, v);
+                        endPoint = pos + dir * exit;
+                    }
+                    float deposited = (p.KineticEnergyJ(v) - p.KineticEnergyJ(vAfter)) / 1000f;
+                    float dmg = MathF.Min(250f, p.CalibreMm * 0.5f + 0.02f * deposited);
+                    Emit(endPoint, 0.5f * (v + MathF.Max(vAfter, 1f)));
+                    DamageModule(hit.Index, dmg, _time, SegmentKind.Shell);
+                    v = vAfter;
+                    if (stopped)
+                    {
+                        if (armed) ApheBurst(endPoint, dir, _time);
+                        else
+                        {
+                            _replay.Events.Add(new ReplayEvent(EventKind.ShellStopped, _time, endPoint, Note: $"Shell stopped inside {module.Name}"));
+                        }
+                        done = true;
+                    }
+                    else if (armed && exit >= fuseRemaining - 1e-5f)
+                    {
+                        ApheBurst(endPoint, dir, _time);
+                        done = true;
+                    }
+                    continue;
+                }
+
+                // ---- plate ----
+                var plate = _ship.Plates[hit.Index];
+                var point = pos + dir * hit.T;
+                Emit(point, v);
+                var imp = ComputeImpact(plate, dir, p.CalibreMm);
+                bool external = plate.Kind == PlateKind.Hull && imp.FromOutside;
+                bool hullExit = plate.Kind == PlateKind.Hull && !imp.FromOutside;
+                float eff = imp.EffectiveMm;
+                if (external)
+                {
+                    var (volEff, samples, seam) = VolumetricThickness(pos, dir, hit.T, imp, plate);
+                    if (_replay.FirstImpact == null) { _replay.VolumetricSamplesHit = samples; _replay.VolumetricSeam = seam; }
+                    eff = MathF.Max(eff, volEff);
+                }
+                float pen = p.PenetrationAt(v);
+                _state.PlateHits[plate.Index]++;
+
+                // Ricochet (external hull only, never when overmatched).
+                if (external && !imp.Overmatch && ricochets < MaxRicochets && _rng.NextFloat() < RicochetProbability(p, imp.AngleDeg))
+                {
+                    var n = plate.Normal;
+                    var refl = dir - 2f * Vector3.Dot(dir, n) * n;
+                    var normalPart = Vector3.Dot(refl, n) * n;
+                    var newDir = Vector3.Normalize(refl - normalPart * 0.65f);
+                    var (rmin, _) = p.RicochetWindow;
+                    float keep = 0.6f + 0.3f * Math.Clamp((imp.AngleDeg - rmin) / MathF.Max(90f - rmin, 1f), 0f, 1f);
+                    float vNew = v * keep;
+                    var e = new ReplayEvent(EventKind.Ricochet, _time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm, eff, pen,
+                        false, v, vNew, $"Ricochet #{ricochets + 1}");
+                    _replay.Events.Add(e);
+                    SetFirstImpact(e, ShotVerdict.Ricochet);
+                    ricochets++;
+                    if (armed) fuseRemaining -= hit.T;
+                    dir = newDir; v = vNew; pos = point + dir * Eps; _segStart = pos; _segKind = SegmentKind.Ricochet;
+                    lastPlate = plate.Index;
+                    redirected = true;
+                    break;
+                }
+
+                if (pen >= eff)
+                {
+                    float vbl = p.VelocityForPenetration(eff, v);
+                    float vr = MathF.Sqrt(MathF.Max(v * v - vbl * vbl, 0f));
+                    var e = new ReplayEvent(hullExit ? EventKind.Exit : EventKind.Perforation, _time, point, plate.Index, plate.Name,
+                        imp.AngleDeg, imp.NominalMm, eff, pen, true, v, vr, imp.Overmatch ? "Overmatch" : "");
+                    _replay.Events.Add(e);
+                    SetFirstImpact(e, ShotVerdict.Penetration);
+                    if (armed) fuseRemaining -= hit.T;
+
+                    // Normalisation towards the plate normal (steel AP only, a few degrees).
+                    var into = imp.FromOutside ? -plate.Normal : plate.Normal;
+                    if (plate.Kind == PlateKind.Bulkhead) into = Vector3.Dot(dir, plate.Normal) > 0 ? plate.Normal : -plate.Normal;
+                    if (p.Material == ProjectileMaterial.Steel && imp.AngleDeg > 0.5f)
+                    {
+                        float k = MathF.Min(imp.AngleDeg, 4f) / imp.AngleDeg;
+                        dir = Vector3.Normalize(Vector3.Lerp(dir, into, k));
+                    }
+
+                    if (!hullExit) KineticSpall(point + dir * 0.01f, dir, plate, eff, vr, _time);
+                    if (external) entered = true;
+                    if (hullExit)
+                    {
+                        exited = true;
+                        entered = false;
+                    }
+
+                    if (p.Warhead == WarheadType.APHE && !armed && eff >= p.FuseSensitivityMm)
+                    {
+                        armed = true;
+                        fuseRemaining = p.FuseDelayM;
+                        _replay.Events.Add(new ReplayEvent(EventKind.FuseArmed, _time, point, plate.Index, plate.Name, imp.AngleDeg,
+                            imp.NominalMm, eff, pen, true, v, vr, $"Fuse armed ({eff:F0} mm ≥ {p.FuseSensitivityMm:F0} mm), delay {p.FuseDelayM:F1} m"));
+                    }
+
+                    v = vr; pos = point + dir * Eps; _segStart = pos; lastPlate = plate.Index;
+                    redirected = true;
+                    break;
+                }
+                else
+                {
+                    bool shatter = v > p.ShatterVelocityMs;
+                    var e = new ReplayEvent(shatter ? EventKind.Shatter : EventKind.NonPenetration, _time, point, plate.Index, plate.Name,
+                        imp.AngleDeg, imp.NominalMm, eff, pen, false, v, 0f, shatter ? "Shell shattered" : "Shell stopped by plate");
+                    _replay.Events.Add(e);
+                    SetFirstImpact(e, shatter ? ShotVerdict.Shattered : ShotVerdict.NonPenetration);
+                    if (p.Warhead == WarheadType.APHE)
+                    {
+                        if (armed) ApheBurst(point - dir * 0.05f, dir, _time);
+                        else if (external) HeBlast(point, plate, imp, _time, breachAllowed: true);
+                    }
+                    done = true;
+                    break;
+                }
+            }
+
+            if (done) break;
+            if (!redirected)
+            {
+                // Nothing more to hit: fly off (an armed APHE still goes off out there).
+                if (armed && !float.IsInfinity(fuseRemaining) && fuseRemaining < 30f)
+                {
+                    var bp = pos + dir * fuseRemaining;
+                    Emit(bp, v);
+                    ApheBurst(bp, dir, _time);
+                }
+                else Emit(pos + dir * 12f, MathF.Max(v, 1f));
+                break;
+            }
+        }
+
+        if (_replay.FirstImpact == null)
+        {
+            _replay.Events.Add(new ReplayEvent(EventKind.Miss, _time, pos, Note: "Missed the hull"));
+            _replay.Verdict = ShotVerdict.Miss;
+        }
+        else if (exited && _replay.Verdict == ShotVerdict.Penetration && !_replay.Events.Exists(e => e.Kind == EventKind.ApheBurst))
+        {
+            _replay.Verdict = ShotVerdict.Overpenetration;
+        }
+    }
+
+    /// <summary>When the centre ray misses, check the shell's rim: a grazing hit on a hull edge.</summary>
+    private bool TryEdgeGraze(ref Vector3 pos, Vector3 dir)
+    {
+        var (u, w) = Basis(dir);
+        float r = _p.CalibreMm / 2000f;
+        RayHit? best = null;
+        Vector3 bestOff = default;
+        for (int k = 0; k < 8; k++)
+        {
+            float a = k * MathF.PI / 4f;
+            var off = (u * MathF.Cos(a) + w * MathF.Sin(a)) * r;
+            var h = _ship.Bvh.RaycastFirstPlate(pos + off, dir, 1e-4f, _ship.BoundingRadius * 2f + 40f);
+            if (h != null && (best == null || h.Value.T < best.Value.T)) { best = h; bestOff = off; }
+        }
+        if (best == null) return false;
+        pos += bestOff;
+        _replay.VolumetricSeam = true;
+        return true;
+    }
+
+    /// <summary>
+    /// Volumetric shell: the centre ray plus 8 rim rays (shell radius) parallel to the trajectory. The shell "feels" the
+    /// thickest line-of-sight armour touched within a short distance of the centre impact (seams, plate edges, kinks).
+    /// </summary>
+    private (float Eff, int Samples, bool Seam) VolumetricThickness(Vector3 pos, Vector3 dir, float centreT, PlateImpact centre, in Plate centrePlate)
+    {
+        var (u, w) = Basis(dir);
+        float r = _p.CalibreMm / 2000f;
+        float tol = MathF.Max(0.05f, _p.CalibreMm * 4f / 1000f);
+        float maxEff = centre.EffectiveMm;
+        int samples = 1;
+        bool seam = false;
+        for (int k = 0; k < 8; k++)
+        {
+            float a = k * MathF.PI / 4f;
+            var off = (u * MathF.Cos(a) + w * MathF.Sin(a)) * r;
+            var h = _ship.Bvh.RaycastFirstPlate(pos + off, dir, 1e-4f, centreT + tol);
+            if (h == null || MathF.Abs(h.Value.T - centreT) > tol) continue;
+            var pl = _ship.Plates[h.Value.Index];
+            if (pl.Kind != PlateKind.Hull) continue;
+            samples++;
+            var imp = ComputeImpact(pl, dir, _p.CalibreMm);
+            if (pl.Index != centrePlate.Index && (MathF.Abs(pl.ThicknessMm - centrePlate.ThicknessMm) > 0.01f || Vector3.Dot(pl.Normal, centrePlate.Normal) < 0.995f))
+                seam = true;
+            maxEff = MathF.Max(maxEff, imp.EffectiveMm);
+        }
+        return (maxEff, samples, seam);
+    }
+
+    private void KineticSpall(Vector3 origin, Vector3 axis, in Plate plate, float effMm, float vr, float time)
+    {
+        var p = _p;
+        float c = p.CalibreMm, t = plate.ThicknessMm;
+        float rel = Math.Clamp(t / c, 0f, 2f);
+        float half = 15f + 12f * rel + (vr > 3000f ? 10f : 0f);
+        float count = 4f + c / 6f * MathF.Sqrt(MathF.Max(vr, 1f) / 1000f) * (0.7f + MathF.Min(t / c, 1.5f));
+        if (plate.Kind == PlateKind.Bulkhead) count *= 0.5f;
+        int n = Math.Clamp((int)MathF.Round(count), 4, 48);
+        float plug = MathF.PI * (c / 2000f) * (c / 2000f) * (t / 1000f) * Materials.Get(plate.Material).DensityKgM3;
+        float mass = (plug + 0.1f * p.MassKg) / n;
+        float range = 5f + c / 15f;
+        for (int i = 0; i < n; i++)
+        {
+            var d = ConeDir(axis, half);
+            float speed = vr * _rng.Range(0.45f, 0.9f);
+            float pen = MathF.Max(3f, 0.18f * c * MathF.Pow(speed / 1000f, 1.2f));
+            TraceFragment(origin, d, speed, mass, pen, range, SegmentKind.Spall, time);
+        }
+        _replay.SpallFragmentCount += n;
+    }
+
+    // ---------------------------------------------------------------- APHE burst
+
+    private void ApheBurst(Vector3 point, Vector3 dir, float time)
+    {
+        var p = _p;
+        float tnt = MathF.Max(p.ExplosiveKg, 0.01f);
+        float cr = MathF.Cbrt(tnt);
+        int n = Math.Clamp((int)(40 + tnt * 400f), 40, 140);
+        _replay.Events.Add(new ReplayEvent(EventKind.ApheBurst, time, point, Note: $"APHE burst: {n} fragments, {tnt * 1000f:F0} g filler"));
+        float mass = 0.85f * p.MassKg / n;
+        float range = 3.5f + 6f * cr;
+        for (int i = 0; i < n; i++)
+        {
+            var d = _rng.NextFloat() < 0.7f ? SphereDir() : ConeDir(dir, 35f);
+            float speed = _rng.Range(900f, 1700f);
+            float pen = (5f + 12f * cr) * speed / 1300f;
+            TraceFragment(point, d, speed, mass, pen, range, SegmentKind.BurstFragment, time);
+        }
+        _replay.BurstFragmentCount += n;
+        Overpressure(point, 0.8f + 2.4f * cr, 25f + 70f * cr, time, SegmentKind.BurstFragment);
+    }
+
+    private void Overpressure(Vector3 point, float radius, float peakDamage, float time, SegmentKind source)
+    {
+        var mods = _ship.Modules;
+        for (int i = 0; i < mods.Count; i++)
+        {
+            float d = mods[i].Box.DistanceTo(point);
+            if (d >= radius) continue;
+            float dmg = peakDamage * (1f - d / radius) * (1f - d / radius);
+            if (d > 0f)
+            {
+                var c = mods[i].Box.Center;
+                var to = c - point;
+                float len = to.Length();
+                if (len > 1e-4f && _ship.Bvh.RaycastFirstPlate(point, to / len, 1e-3f, len) != null) dmg *= 0.25f;
+            }
+            if (dmg > 0.5f) DamageModule(i, dmg, time, source);
+        }
+    }
+
+    // ---------------------------------------------------------------- contact-fused (HEAT / HESH / HE)
+
+    private void SolveContactFused(Vector3 pos, Vector3 dir)
+    {
+        var p = _p;
+        float v = p.VelocityMs;
+        _segStart = pos; _time = 0f; _segKind = SegmentKind.Shell;
+        float maxRange = _ship.BoundingRadius * 2f + 40f;
+        int lastPlate = -1;
+        for (int bounce = 0; bounce <= MaxRicochets; bounce++)
+        {
+            var h = _ship.Bvh.RaycastFirstPlate(pos, dir, 1e-4f, maxRange);
+            if (h == null && bounce == 0 && TryEdgeGraze(ref pos, dir))
+            {
+                _segStart = pos;
+                h = _ship.Bvh.RaycastFirstPlate(pos, dir, 1e-4f, maxRange);
+            }
+            if (h == null || (h.Value.Index == lastPlate && h.Value.T < 0.01f))
+            {
+                Emit(pos + dir * 12f, v);
+                break;
+            }
+            var plate = _ship.Plates[h.Value.Index];
+            var point = pos + dir * h.Value.T;
+            Emit(point, v);
+            var imp = ComputeImpact(plate, dir, p.CalibreMm, allowOvermatch: false);
+            _state.PlateHits[plate.Index]++;
+            if (_replay.FirstImpact == null)
+            {
+                var (_, samples, seam) = VolumetricThickness(pos, dir, h.Value.T, imp, plate);
+                _replay.VolumetricSamplesHit = samples; _replay.VolumetricSeam |= seam;
+            }
+
+            if (imp.FromOutside && bounce < MaxRicochets && _rng.NextFloat() < RicochetProbability(p, imp.AngleDeg))
+            {
+                var n = plate.Normal;
+                var refl = dir - 2f * Vector3.Dot(dir, n) * n;
+                var newDir = Vector3.Normalize(refl - Vector3.Dot(refl, n) * n * 0.65f);
+                float vNew = v * 0.75f;
+                var e = new ReplayEvent(EventKind.Ricochet, _time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm,
+                    imp.EffectiveMm, 0f, false, v, vNew, $"Ricochet #{bounce + 1} (fuse did not function)");
+                _replay.Events.Add(e);
+                SetFirstImpact(e, ShotVerdict.Ricochet);
+                dir = newDir; v = vNew; pos = point + dir * Eps; _segStart = pos; _segKind = SegmentKind.Ricochet; lastPlate = plate.Index;
+                continue;
+            }
+
+            switch (p.Warhead)
+            {
+                case WarheadType.HEAT: HeatJet(point, dir, plate, imp, _time); break;
+                case WarheadType.HESH: HeshImpact(point, dir, plate, imp, _time); break;
+                default: HeBlast(point, plate, imp, _time, breachAllowed: true); break;
+            }
+            break;
+        }
+
+        if (_replay.FirstImpact == null)
+        {
+            _replay.Events.Add(new ReplayEvent(EventKind.Miss, _time, pos, Note: "Missed the hull"));
+            _replay.Verdict = ShotVerdict.Miss;
+        }
+    }
+
+    private void HeatJet(Vector3 point, Vector3 dir, in Plate firstPlate, PlateImpact firstImp, float time)
+    {
+        var p = _p;
+        float jetPen = p.HeatPenetrationMm;
+        float jetMax = 8f + p.CalibreMm / 50f;
+        var start = point - dir * 0.002f;
+        _ship.Bvh.RaycastAll(start, dir, 1e-4f, jetMax, _fragHits);
+        _replay.Events.Add(new ReplayEvent(EventKind.HeatJet, time, point, firstPlate.Index, firstPlate.Name, firstImp.AngleDeg,
+            firstImp.NominalMm, firstImp.EffectiveMm, jetPen, firstImp.EffectiveMm <= jetPen, p.VelocityMs, JetSpeed,
+            $"Shaped-charge jet {jetPen:F0} mm"));
+
+        float travelled = 0f;
+        float end = jetMax;
+        bool first = true;
+        // Copy: fragment tracing below reuses _fragHits.
+        var hits = _fragHits.ToArray();
+        foreach (var hit in hits)
+        {
+            jetPen -= (MathF.Max(hit.T - travelled, 0f)) * 0.06f * p.HeatPenetrationMm;
+            if (jetPen <= 0f) { end = travelled; break; }
+            if (hit.Kind == HitKind.Plate)
+            {
+                var plate = _ship.Plates[hit.Index];
+                var imp = ComputeImpact(plate, dir, p.CalibreMm, allowOvermatch: false);
+                bool exit = plate.Kind == PlateKind.Hull && !imp.FromOutside;
+                float tHit = time + hit.T / JetSpeed;
+                var at = start + dir * hit.T;
+                if (jetPen >= imp.EffectiveMm)
+                {
+                    float before = jetPen;
+                    jetPen -= imp.EffectiveMm;
+                    var e = new ReplayEvent(exit ? EventKind.Exit : EventKind.Perforation, tHit, at, plate.Index, plate.Name,
+                        imp.AngleDeg, imp.NominalMm, imp.EffectiveMm, before, true, JetSpeed, JetSpeed, "HEAT jet perforation");
+                    _replay.Events.Add(e);
+                    if (first)
+                    {
+                        SetFirstImpact(e, ShotVerdict.Penetration);
+                        int n = Math.Clamp(6 + (int)(p.CalibreMm / 20f), 6, 16);
+                        for (int i = 0; i < n; i++)
+                        {
+                            var d = ConeDir(dir, 10f);
+                            TraceFragment(at + dir * 0.01f, d, _rng.Range(800f, 1500f), 0.02f, 6f + jetPen * 0.02f, 5f, SegmentKind.Spall, tHit);
+                        }
+                        _replay.SpallFragmentCount += n;
+                    }
+                    if (exit) { end = hit.T; first = false; travelled = hit.T; break; }
+                }
+                else
+                {
+                    var e = new ReplayEvent(EventKind.NonPenetration, tHit, at, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm,
+                        imp.EffectiveMm, jetPen, false, JetSpeed, 0f, "HEAT jet defeated");
+                    _replay.Events.Add(e);
+                    SetFirstImpact(e, ShotVerdict.NonPenetration);
+                    end = hit.T; travelled = hit.T;
+                    jetPen = 0f;
+                    break;
+                }
+                first = false;
+            }
+            else
+            {
+                var m = _ship.Modules[hit.Index];
+                float path = hit.TExit - hit.T;
+                float absorb = m.RhaMmPerMetre * path;
+                float dmg = 20f + 0.08f * jetPen + 4f * MathF.Min(path, 3f);
+                DamageModule(hit.Index, dmg, time + hit.T / JetSpeed, SegmentKind.HeatJet);
+                jetPen -= absorb;
+                if (jetPen <= 0f) { end = hit.T + path * 0.5f; travelled = end; break; }
+                travelled = hit.TExit;
+                continue;
+            }
+            travelled = hit.T;
+        }
+        if (jetPen > 0f && end >= jetMax) end = MathF.Min(jetMax, MathF.Max(travelled, 0f) + jetPen / (0.06f * p.HeatPenetrationMm));
+        end = MathF.Min(end, jetMax);
+        if (end > 0.01f)
+            _replay.Segments.Add(new ReplaySegment(SegmentKind.HeatJet, start, start + dir * end, time, time + end / JetSpeed));
+        if (_replay.FirstImpact == null)
+        {
+            var e = new ReplayEvent(EventKind.NonPenetration, time, point, firstPlate.Index, firstPlate.Name, firstImp.AngleDeg,
+                firstImp.NominalMm, firstImp.EffectiveMm, p.HeatPenetrationMm, false, p.VelocityMs, 0f, "HEAT jet dissipated");
+            SetFirstImpact(e, ShotVerdict.NonPenetration);
+        }
+    }
+
+    private void HeshImpact(Vector3 point, Vector3 dir, in Plate plate, PlateImpact imp, float time)
+    {
+        var p = _p;
+        float tnt = MathF.Max(p.ExplosiveKg, 0.05f);
+        // HESH is only mildly angle-sensitive: the charge squashes onto the face.
+        float eff = imp.RhaMm / MathF.Pow(MathF.Max(imp.CosAngle, MinCos), 0.35f);
+        bool spall = imp.FromOutside && p.HeshPenetrationMm >= eff;
+        var e = new ReplayEvent(EventKind.HeshSpall, time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm, eff,
+            p.HeshPenetrationMm, spall, p.VelocityMs, 0f, spall ? "Inner-face scab spall" : "Plate too thick for HESH");
+        _replay.Events.Add(e);
+        SetFirstImpact(e, spall ? ShotVerdict.HeshSpall : ShotVerdict.NonPenetration);
+        if (spall)
+        {
+            var nOut = plate.Normal;
+            var inner = point - nOut * (plate.ThicknessMm / 1000f + 0.01f);
+            int n = Math.Clamp((int)(16 + 6 * tnt), 16, 64);
+            float scab = MathF.PI * MathF.Pow(p.CalibreMm * 0.75f / 1000f, 2) * (plate.ThicknessMm / 1000f) * 0.3f *
+                         Materials.Get(plate.Material).DensityKgM3;
+            float mass = MathF.Max(scab / n, 0.005f);
+            for (int i = 0; i < n; i++)
+            {
+                var d = ConeDir(-nOut, 45f);
+                TraceFragment(inner, d, _rng.Range(500f, 1100f), mass, 5f + 0.08f * plate.ThicknessMm, 5f, SegmentKind.HeshSpall, time);
+            }
+            _replay.SpallFragmentCount += n;
+        }
+        ExternalBlast(point, plate.Normal, tnt * 0.5f, time);
+    }
+
+    private void HeBlast(Vector3 point, in Plate plate, PlateImpact imp, float time, bool breachAllowed)
+    {
+        var p = _p;
+        float tnt = MathF.Max(p.ExplosiveKg, 0.01f);
+        float cr = MathF.Cbrt(tnt);
+        float hePen = p.HeBlastPenetrationMm;
+        bool breach = breachAllowed && imp.FromOutside && hePen >= imp.RhaMm;
+        var e = new ReplayEvent(EventKind.HeBlast, time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm, imp.RhaMm, hePen,
+            breach, p.VelocityMs, 0f, breach ? "HE breached the plate" : "HE detonated on the outer plate");
+        _replay.Events.Add(e);
+        if (p.Warhead == WarheadType.HE) SetFirstImpact(e, breach ? ShotVerdict.HeBreach : ShotVerdict.HeExternal);
+        if (breach)
+        {
+            var nIn = -plate.Normal;
+            var inner = point + nIn * 0.05f;
+            int n = Math.Clamp((int)(20 + 6 * tnt), 20, 90);
+            float mass = 0.6f * p.MassKg / n;
+            for (int i = 0; i < n; i++)
+            {
+                var d = ConeDir(nIn, 75f);
+                float speed = _rng.Range(800f, 1500f);
+                TraceFragment(inner, d, speed, mass, (4f + 2f * cr) * speed / 1150f, 3f + 2f * cr, SegmentKind.BurstFragment, time);
+            }
+            _replay.BurstFragmentCount += n;
+            Overpressure(point + nIn * 0.3f, 0.8f + 1.4f * cr, 20f + 45f * cr, time, SegmentKind.BurstFragment);
+        }
+        ExternalBlast(point, plate.Normal, tnt, time);
+    }
+
+    /// <summary>Blast and fragments outside the hull: damages exposed mounts (weapons, sensors) near the burst.</summary>
+    private void ExternalBlast(Vector3 point, Vector3 outward, float tnt, float time)
+    {
+        float cr = MathF.Cbrt(MathF.Max(tnt, 0.01f));
+        int n = 24;
+        for (int i = 0; i < n; i++)
+        {
+            var d = ConeDir(outward, 80f);
+            float len = _rng.Range(1.5f, 3.5f) * cr;
+            float speed = _rng.Range(900f, 1600f);
+            _replay.Segments.Add(new ReplaySegment(SegmentKind.HeFragment, point, point + d * len, time, time + len / speed));
+        }
+        float radius = 1f + 3f * cr;
+        var mods = _ship.Modules;
+        for (int i = 0; i < mods.Count; i++)
+        {
+            if (mods[i].Category is not (ComponentCategory.Weapon or ComponentCategory.Sensor)) continue;
+            float d = mods[i].Box.DistanceTo(point);
+            if (d >= radius) continue;
+            DamageModule(i, 30f * cr * (1f - d / radius), time, SegmentKind.HeFragment);
+        }
+    }
+
+    // ---------------------------------------------------------------- fragments
+
+    /// <summary>
+    /// One fragment ray: perforates plates while it has penetration, loses penetration in modules (and damages them), stops
+    /// after <paramref name="range"/> m or on leaving the hull.
+    /// </summary>
+    private void TraceFragment(Vector3 origin, Vector3 dir, float speed, float massKg, float penMm, float range, SegmentKind kind, float time)
+    {
+        _ship.Bvh.RaycastAll(origin, dir, 1e-4f, range, _fragHits);
+        float pen = penMm, end = range;
+        for (int i = 0; i < _fragHits.Count; i++)
+        {
+            var hit = _fragHits[i];
+            if (hit.Kind == HitKind.Plate)
+            {
+                var plate = _ship.Plates[hit.Index];
+                float cos = MathF.Max(MathF.Abs(Vector3.Dot(dir, plate.Normal)), MinCos);
+                float eff = plate.RhaThicknessMm / cos;
+                if (plate.Kind == PlateKind.Hull || pen < eff) { end = hit.T; break; }
+                pen -= eff;
+            }
+            else
+            {
+                var m = _ship.Modules[hit.Index];
+                float path = hit.TExit - hit.T;
+                float vEff = speed * MathF.Sqrt(MathF.Max(pen / penMm, 0f));
+                float ke = 0.5f * massKg * vEff * vEff / 1000f;
+                DamageModule(hit.Index, 1f + 0.25f * ke, time + hit.T / speed, kind);
+                float absorb = m.RhaMmPerMetre * path;
+                if (absorb >= pen) { end = hit.T + path * (pen / MathF.Max(absorb, 1e-6f)); pen = 0f; break; }
+                pen -= absorb;
+            }
+        }
+        _replay.Segments.Add(new ReplaySegment(kind, origin, origin + dir * end, time, time + end / MathF.Max(speed, 1f)));
+    }
+
+    // ---------------------------------------------------------------- module damage & hazards
+
+    private void DamageModule(int index, float damage, float time, SegmentKind source)
+    {
+        float before = _state.Hp[index];
+        if (before <= 0f || damage <= 0f) return;
+        var m = _ship.Modules[index];
+        float after = MathF.Max(0f, before - damage);
+        _state.Hp[index] = after;
+        bool destroyed = after <= 0f;
+        _replay.ModuleHits.Add(new ModuleHit(index, m.Id, time, before, after, destroyed, source));
+        float frac = damage / MathF.Max(m.MaxHp, 1f);
+        var c = m.Box.Center;
+        switch (m.Category)
+        {
+            case ComponentCategory.FuelTank:
+                if (!_state.Leaking[index])
+                {
+                    _state.Leaking[index] = true;
+                    _replay.Events.Add(new ReplayEvent(EventKind.FuelLeak, time, c, Note: $"{m.Name} leaking"));
+                }
+                float fireChance = 0.15f + 0.6f * frac + (source is SegmentKind.Shell or SegmentKind.Spall ? 0f : 0.2f);
+                if (!_state.OnFire[index] && _rng.NextFloat() < fireChance)
+                {
+                    _state.OnFire[index] = true;
+                    _replay.Events.Add(new ReplayEvent(EventKind.FuelFire, time, c, Note: $"{m.Name} on fire"));
+                }
+                break;
+            case ComponentCategory.Magazine:
+                if (!_state.Detonated[index])
+                {
+                    float worn = 1f - after / MathF.Max(m.MaxHp, 1f);
+                    float chance = destroyed ? 0.8f : frac >= 0.3f ? 0.3f + frac : worn > 0.5f ? 0.1f + 0.3f * frac : 0f;
+                    if (chance > 0f && _rng.NextFloat() < chance)
+                    {
+                        _state.Detonated[index] = true;
+                        _detonations.Enqueue((index, time + 0.002f));
+                    }
+                }
+                break;
+            case ComponentCategory.Reactor:
+                if (destroyed)
+                    _replay.Events.Add(new ReplayEvent(EventKind.ReactorBreach, time, c, Note: $"{m.Name} breached — containment lost"));
+                break;
+        }
+    }
+
+    private void ProcessDetonations()
+    {
+        int guard = 0;
+        while (_detonations.Count > 0 && guard++ < 64)
+        {
+            var (idx, time) = _detonations.Dequeue();
+            var m = _ship.Modules[idx];
+            var c = m.Box.Center;
+            float radius = 2.5f + 1.2f * MathF.Cbrt(MathF.Max(m.Spec.MassKg / 1000f, 0.1f));
+            _replay.Events.Add(new ReplayEvent(EventKind.AmmoDetonation, time, c, Note: $"{m.Name} ammunition detonated (r = {radius:F1} m)"));
+            if (_state.Hp[idx] > 0f) DamageModule(idx, _state.Hp[idx], time, SegmentKind.Detonation);
+            for (int i = 0; i < 24; i++)
+            {
+                var d = SphereDir();
+                var h = _ship.Bvh.RaycastFirstPlate(c, d, 1e-3f, radius);
+                float len = h?.T ?? radius;
+                _replay.Segments.Add(new ReplaySegment(SegmentKind.Detonation, c, c + d * len, time, time + len / 1200f));
+            }
+            Overpressure(c, radius, 160f, time, SegmentKind.Detonation);
+        }
+    }
+
+    // ---------------------------------------------------------------- sampling helpers
+
+    private static (Vector3 U, Vector3 W) Basis(Vector3 axis)
+    {
+        var helper = MathF.Abs(axis.Z) < 0.9f ? Vector3.UnitZ : Vector3.UnitX;
+        var u = Vector3.Normalize(Vector3.Cross(axis, helper));
+        var w = Vector3.Cross(axis, u);
+        return (u, w);
+    }
+
+    private Vector3 ConeDir(Vector3 axis, float halfAngleDeg)
+    {
+        var (u, w) = Basis(axis);
+        float cosMax = MathF.Cos(halfAngleDeg * MathF.PI / 180f);
+        float cosT = 1f - _rng.NextFloat() * (1f - cosMax);
+        float sinT = MathF.Sqrt(MathF.Max(0f, 1f - cosT * cosT));
+        float phi = _rng.NextFloat() * 2f * MathF.PI;
+        return Vector3.Normalize(u * (MathF.Cos(phi) * sinT) + w * (MathF.Sin(phi) * sinT) + axis * cosT);
+    }
+
+    private Vector3 SphereDir()
+    {
+        float z = _rng.Range(-1f, 1f);
+        float phi = _rng.NextFloat() * 2f * MathF.PI;
+        float s = MathF.Sqrt(MathF.Max(0f, 1f - z * z));
+        return new Vector3(s * MathF.Cos(phi), s * MathF.Sin(phi), z);
+    }
+}
