@@ -15,6 +15,9 @@ if (args.Contains("--gasbench"))
     return rows.All(r => r.Conservation == "exact") ? 0 : 3;
 }
 
+if (args.Contains("--planet") || args.Contains("--planet-screenshot"))
+    return PlanetCli.Run(args);
+
 int maxFrames = -1;
 int fi = Array.IndexOf(args, "--frames");
 if (fi >= 0 && fi + 1 < args.Length) maxFrames = int.Parse(args[fi + 1]);
@@ -152,5 +155,66 @@ internal static class Smoke
         }
         Console.WriteLine(failures == 0 ? "SMOKE OK" : $"SMOKE FAILED ({failures} failures)");
         return failures == 0 ? 0 : 2;
+    }
+}
+
+/// <summary>
+/// Headless whole-planet impact runs. Examples:
+///   --planet [--preset coarse|medium|fine] [--threads N] [--angle deg] [--slope deg] [--lag N] [--print s] [--history]
+///   --planet --all                       every preset, one after another, then a markdown table
+///   --planet --determinism [--steps N]   short medium run at 1 and 6 threads, compares state hashes
+///   --planet-screenshot out.png [--preset X]   cross-section when the crater froze (top) and after the settle (bottom)
+/// </summary>
+internal static class PlanetCli
+{
+    public static int Run(string[] args)
+    {
+        string? Arg(string name) { int i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
+        double Num(string s) => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+        DamageSim3D.Core.Planet.PlanetConfig Make(string preset)
+        {
+            var c = args.Contains("--quick") ? DamageSim3D.Core.Planet.PlanetConfig.Quick() : DamageSim3D.Core.Planet.PlanetConfig.Preset(preset);
+            if (Arg("--simtime") is { } st) c.MaxSimSeconds = Num(st);
+            if (Arg("--threads") is { } th) c.Threads = int.Parse(th);
+            if (Arg("--lag") is { } lg) c.TopologyLag = int.Parse(lg);
+            if (Arg("--slope") is { } sl) c.SettleSlopeDeg = Num(sl);
+            if (Arg("--angle") is { } an) { c.ImpactAngleDeg = Num(an); c.Name += $"@{an}°"; }
+            return c;
+        }
+        double every = Arg("--print") is { } pe ? Num(pe) : 5;
+
+        if (args.Contains("--determinism"))
+        {
+            int steps = Arg("--steps") is { } sp ? int.Parse(sp) : 60;
+            var cfg = Make(Arg("--preset") ?? "medium");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var (h1, h6, same) = DamageSim3D.Core.Planet.PlanetBenchmark.Determinism(cfg, steps);
+            Console.WriteLine($"determinism [{cfg.Name}, {steps} steps]: 1 thread {h1}, {cfg.EffectiveThreads} threads {h6} -> {(same ? "IDENTICAL" : "DIFFERENT")} ({sw.Elapsed.TotalSeconds:F1} s)");
+            return same ? 0 : 4;
+        }
+
+        string? shot = Arg("--planet-screenshot");
+        var presets = args.Contains("--all") ? DamageSim3D.Core.Planet.PlanetConfig.PresetNames : [Arg("--preset") ?? "medium"];
+        var results = new List<DamageSim3D.Core.Planet.PlanetRunResult>();
+        foreach (var name in presets)
+        {
+            var cfg = Make(name);
+            DamageSim3D.Core.Planet.PlanetImage.Panel? frozen = null;
+            var r = DamageSim3D.Core.Planet.PlanetBenchmark.Run(cfg, Console.WriteLine, every,
+                shot != null ? sim => frozen = DamageSim3D.Core.Planet.PlanetImage.CrossSection(sim) : null);
+            results.Add(r);
+            if (args.Contains("--history"))
+                foreach (var line in DamageSim3D.Core.Planet.PlanetBenchmark.HistoryTable(r.Sim)) Console.WriteLine(line);
+            if (shot != null && frozen != null)
+            {
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(shot, frozen, DamageSim3D.Core.Planet.PlanetImage.CrossSection(r.Sim));
+                Console.WriteLine($"Saved cross-section to {shot}");
+            }
+            Console.WriteLine();
+            GC.Collect();
+        }
+        Console.WriteLine(DamageSim3D.Core.Planet.PlanetBenchmark.TableHeader);
+        foreach (var r in results) Console.WriteLine(DamageSim3D.Core.Planet.PlanetBenchmark.TableRow(r));
+        return results.All(r => r.Ledger.Length == 0) ? 0 : 3;
     }
 }
