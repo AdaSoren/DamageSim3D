@@ -5,11 +5,16 @@ hit-cam viewer.
 
 ![X-ray hit-cam](docs/xray-hitcam.png)
 
+An optional **adaptive gas and fire simulation** vents air through breaches, sprays fuel, burns, and merges back once
+settled, with exact mass bookkeeping. See [docs/gasfire.md](docs/gasfire.md).
+
+![Venting and fire](docs/gasfire.png)
+
 ## Solution layout
 
 | Project | What it is |
 |---|---|
-| `src/DamageSim3D.Core` | Pure C#, no UI dependencies, deterministic. Ship auto-builder, BVH and ballistic solver. |
+| `src/DamageSim3D.Core` | Pure C#, no UI dependencies, deterministic. Ship auto-builder, BVH, ballistic solver and the adaptive gas / fire simulation (`GasFire/`). |
 | `src/DamageSim3D.Viewer` | SDL3 + Dear ImGui desktop viewer: 3D X-ray viewport, slow-motion hit-cam, control and breakdown panels. |
 | `tests/DamageSim3D.Tests` | xUnit tests: geometry, physics, warheads, determinism, performance. |
 
@@ -27,7 +32,9 @@ Viewer command-line options:
 
 - `--smoke` runs a headless check: every preset against every warhead, printed as a table. It needs no window and exits 0 when all is well.
 - `--frames N` quits after N frames.
-- `--screenshot out.bmp` renders a demo APHE shot, saves the framebuffer and quits.
+- `--smoke` also runs the gas / fire simulation for 3 s after a fuel-tank hit, for every preset and warhead, and requires an exact mass ledger.
+- `--gasbench` runs the gas / fire benchmark (every preset × weapon, run until settled) and prints a table.
+- `--screenshot out.bmp` renders the venting + fire demo (an APHE hit on the Xerxes fuel tank), saves the framebuffer and quits. Add `--classic-demo` to get the original APHE hit-cam shot instead.
 
 ### Viewer controls
 
@@ -35,6 +42,13 @@ Viewer command-line options:
 - **Ship:** choose a preset (Xerxes destroyer, Tachi corvette, Leonidas cruiser, Tynan heavy gunship). The panel shows hull dimensions, armour per zone (nominal and RHA-equivalent) and BVH statistics.
 - **Weapon / Warhead:** Railgun AP, Autocannon AP, APHE, HEAT, HESH or HE. Calibre, mass, velocity, length, material, filler, fuse sensitivity and delay, HEAT jet and HESH rating can all be edited.
 - **Aim & Fire:** set azimuth (0 = from the bow, 90 = from port), elevation, and the aim point (X along the hull, Z vertical, Y lateral). **Fire 1** fires one shot. **Fire 10** fires a salvo scattered by the spread setting. **Random salvo** fires 10 shots from random directions. **Reset Ship** repairs the ship. Damage accumulates until you reset.
+- **Gas & Fire (adaptive):**
+  - on/off toggle
+  - play/pause, step, +1 s, run to settle, sim speed
+  - active fine blocks against the cap, step cost, vented and burned mass, fire damage, a live mass-ledger check
+  - display toggles and an event list
+
+  See [docs/gasfire.md](docs/gasfire.md).
 - **Hit-cam bar:** play/pause, replay, timeline scrubber (in milliseconds of simulated time) and speed. At 1x a shot plays out over about 4 s.
 - **Shot Breakdown:**
   - the verdict, the plate that was hit, impact angle, nominal and effective (LOS) thickness, available penetration, and the velocity drop
@@ -96,10 +110,25 @@ The presets copy the component lists and armour materials of the Pulsar4X Expans
 
   `ToDeterministicBytes()` serialises everything except the wall-clock time, so the same seed gives byte-identical output.
 
+## Adaptive gas and fire
+
+- **Coarse blocks:** one per module interior and one per hull space hold O₂, inert gas, fuel and a temperature. They cost nothing until breached.
+- **Refinement:** the solver can record breaches. Each one splits the surrounding volume into 0.25 m fine blocks; the cap is 4000 per ship.
+- **Venting:** gas vents through each hole by orifice flow. Strong vents stream out as cones of fine plume blocks, and pressure cascades through bulkhead and module breaches.
+- **Fuel:** pressurised tanks spray fuel.
+- **Fire:** fire cells burn fuel and O₂. They starve in sealed volumes, are blown out by fast flow, spread, and damage modules over time.
+- **Merge back:** settled patches merge back into their coarse block.
+- **Exact bookkeeping:** masses are integers, so split, merge and every transfer are exact. `held + vented + burned` always equals the initial mass, and the tests check this.
+- **Cost:** a typical hit costs 0.15–1 ms per 20 ms step and settles in 20–55 s of simulated time, which is about 0.2–1.5 s of wall time.
+
+Details, assumptions and what was skipped are in [docs/gasfire.md](docs/gasfire.md).
+
 ## Performance
 
 `PerformanceTests` fires 1000 shots at a Xerxes, mixing all six warheads with random directions and aim points and
 accumulating damage. In Release this averages about **50 µs per shot**, including all fragment tracing (around 35 fragments per shot).
+The adaptive gas / fire model does not change this when it is off: a best-of-5 × 4000-shot run measured 41.0 µs/shot
+against 41.1 µs/shot for the pre-gas build on the same machine.
 
 ## Units and axes
 

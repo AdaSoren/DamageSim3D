@@ -41,7 +41,9 @@ public static class GasFireBenchmark
         sw.Stop();
         var st = gas.Stats;
         string cons = gas.CheckConservation();
-        return new GasFireBenchRow(ship.Spec.Name, p.Warhead.ToString(), target, r.Verdict.ToString(), gas.Holes.Count, st.PeakActiveFineBlocks,
+        int paren = p.Name.IndexOf('(');
+        string label = (paren > 0 ? p.Name[..paren] : p.Name).Trim();
+        return new GasFireBenchRow(ship.Spec.Name, label, target, r.Verdict.ToString(), gas.Holes.Count, st.PeakActiveFineBlocks,
             steps, gas.Time, gas.IsSettled, st.Steps > 0 ? st.TotalStepMicroseconds / st.Steps : 0, st.MaxStepMicroseconds,
             sw.Elapsed.TotalMilliseconds, GasUnits.ToKg(gas.Ledger.VentedTotal), GasUnits.ToKg(gas.Ledger.BurnedFuel), st.FireDamageHp,
             st.Ignitions, cons.Length == 0 ? "exact" : cons);
@@ -72,11 +74,11 @@ public static class GasFireBenchmark
     }
 
     public static string Header =>
-        $"{"Ship",-26} {"Warhead",-7} {"Target",-9} {"Verdict",-15} {"Holes",5} {"PeakFB",6} {"Steps",5} {"SimS",6} {"Set",3} " +
+        $"{"Ship",-26} {"Weapon",-13} {"Target",-9} {"Verdict",-15} {"Holes",5} {"PeakFB",6} {"Steps",5} {"SimS",6} {"Set",3} " +
         $"{"µs/step",8} {"max µs",7} {"wall ms",8} {"Vent kg",8} {"Burn kg",7} {"FireHP",6} {"Ign",3} Mass";
 
     public static string Format(GasFireBenchRow r) =>
-        $"{r.Ship,-26} {r.Warhead,-7} {r.Target,-9} {r.Verdict,-15} {r.Holes,5} {r.PeakFineBlocks,6} {r.Steps,5} {r.SimSecondsToSettle,6:F2} " +
+        $"{r.Ship,-26} {r.Warhead,-13} {r.Target,-9} {r.Verdict,-15} {r.Holes,5} {r.PeakFineBlocks,6} {r.Steps,5} {r.SimSecondsToSettle,6:F2} " +
         $"{(r.Settled ? "yes" : "no"),3} {r.MeanStepUs,8:F1} {r.MaxStepUs,7:F0} {r.WallMsToSettle,8:F1} {r.VentedKg,8:F1} {r.BurnedFuelKg,7:F2} " +
         $"{r.FireDamageHp,6:F1} {r.Ignitions,3} {r.Conservation}";
 }
