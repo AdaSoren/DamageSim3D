@@ -80,7 +80,7 @@ public sealed class GasFireConfig
     /// <summary>Below this O₂ mass fraction a flame starves (air is 0.232).</summary>
     public double MinO2Fraction = 0.12;
     /// <summary>Local gas speed (m/s) above which a flame is blown out.</summary>
-    public double BlowoutVelocity = 60;
+    public double BlowoutVelocity = 25;
     /// <summary>Below this pressure (Pa) a flame cannot be sustained.</summary>
     public double MinBurnPressure = 15_000;
     /// <summary>Burn rate per cell: base + per-kg-of-fuel, capped (kg/s).</summary>

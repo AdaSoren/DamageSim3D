@@ -153,6 +153,18 @@ public sealed class GasFireSim
         b.Inert = units - b.O2;
     }
 
+    /// <summary>
+    /// Scenario setup: spills <paramref name="kg"/> of liquid fuel into a block's coarse remainder (for example a fuel pool
+    /// in a hull space). Added to <see cref="GasFireLedger.InitialFuel"/>, so the ledger stays balanced.
+    /// </summary>
+    public void AddFuel(CoarseBlock b, double kg)
+    {
+        long u = GasUnits.ToUnits(kg);
+        b.Fuel += u;
+        Ledger.InitialFuel += u;
+        Refresh(b);
+    }
+
     public CoarseBlock BlockForModule(int moduleIndex) => _blocks[SpaceCount + moduleIndex];
     public CoarseBlock SpaceBlock(int space) => _blocks[Math.Clamp(space, 0, SpaceCount - 1)];
 
@@ -578,7 +590,17 @@ public sealed class GasFireSim
 
         long t1 = Stopwatch.GetTimestamp();
         for (int i = 0; i < _holes.Count; i++)
-            if (_holes[i].Active) FlowHole(_holes[i], dt);
+        {
+            var h = _holes[i];
+            if (!h.Active)
+            {
+                // Idle holes wake up when flow elsewhere has changed the pressure across them.
+                double pa = _blocks[h.BlockA].Pressure, pb = h.BlockB >= 0 ? _blocks[h.BlockB].Pressure : 0;
+                if (Math.Abs(pa - pb) < Config.HoleSettlePressure * 2) continue;
+                SetActive(h, true);
+            }
+            FlowHole(h, dt);
+        }
         for (int i = 0; i < _holes.Count; i++)
             if (_holes[i].Plume != null) AdvectPlume(_holes[i], dt);
         long t2 = Stopwatch.GetTimestamp();
@@ -696,6 +718,9 @@ public sealed class GasFireSim
         var upPos = h.Position - h.Normal * (sign * _h * 0.6f);
         var downPos = h.Position + h.Normal * (sign * _h * 0.6f);
 
+        float mouth = (float)(0.5 * h.Diameter);
+        h.RouteA.MouthRadius = mouth;
+        h.RouteB.MouthRadius = mouth;
         var pkt = default(GasPacket);
         double fl = 0;
         if (Math.Abs(dp) > 1.0)
@@ -714,6 +739,7 @@ public sealed class GasFireSim
             if (mu > 0) pkt = Drain(up, upRoute, mu, dt);
             Bump(up, -pkt.Gas);
             h.ExitSpeed = Math.Min(Math.Sqrt(GasUnits.Gamma * GasUnits.R * tUp), mdot / Math.Max(rhoU * cfg.Cd * h.Area, 1e-9));
+            if (pkt.Gas > 0) MarkMouthSpeed(up, upRoute, (float)h.ExitSpeed);
 
             // Liquid fuel pushed out of a pressurised tank.
             if (fl > 0 && pUp - pDown > 1000)
@@ -735,6 +761,22 @@ public sealed class GasFireSim
         else if (!pkt.IsEmpty) Deliver(down, downRoute, downPos, ref pkt);
 
         if (Math.Abs(dp) < cfg.HoleSettlePressure && h.FuelFlow == 0 && h.Plume == null) SetActive(h, false);
+    }
+
+    /// <summary>The cells in the hole's opening move at the orifice exit speed (this is what blows flames out at a breach).</summary>
+    private static void MarkMouthSpeed(CoarseBlock b, RouteCache rc, float v)
+    {
+        var p = b.Patch;
+        if (p == null || rc.Root < 0 || rc.Patch != p) return;
+        if (rc.Version == p.Version && rc.MouthCount > 0)
+        {
+            for (int k = 0; k < rc.MouthCount; k++)
+            {
+                ref var c = ref p.Cells[rc.Order[rc.OrderCount - 1 - k]];
+                if (c.Speed < v) c.Speed = v;
+            }
+        }
+        else if (p.Cells[rc.Root].Speed < v) p.Cells[rc.Root].Speed = v;
     }
 
     private double SlowTau(Hole h, CoarseBlock up)
@@ -767,7 +809,7 @@ public sealed class GasFireSim
             return;
         }
         EnsureRoot(downRoute, down, pos);
-        if (pkt.Fuel > 0 && down.Patch != null) EnsureRoute(downRoute, down, pos);
+        if (pkt.Fuel > 0 && down.Patch != null) EnsureRoute(downRoute, down, downRoute.MouthPos);
         Bump(down, pkt.Gas, pkt.Fuel);
         if (pkt.Fuel > 0) DepositFuel(down, downRoute, pos, pkt.Fuel, spread: true);
         pkt.Fuel = 0;
@@ -812,6 +854,7 @@ public sealed class GasFireSim
     private void EnsureRoot(RouteCache rc, CoarseBlock b, Vector3 pos)
     {
         var p = b.Patch;
+        rc.MouthPos = pos;
         if (p == null) { rc.Patch = null; rc.Root = -1; rc.OrderCount = 0; rc.Version = -1; return; }
         if (rc.Patch == p && rc.RootVersion == p.Version) return;
         if (rc.Patch != p) rc.Version = -1;
@@ -835,8 +878,9 @@ public sealed class GasFireSim
     {
         EnsureRoot(rc, b, pos);
         var p = b.Patch;
-        if (p == null || rc.Version == p.Version) return;
+        if (p == null || (rc.Version == p.Version && rc.BfsMouthRadius == rc.MouthRadius)) return;
         rc.Version = p.Version;
+        rc.BfsMouthRadius = rc.MouthRadius;
         int n = p.Count;
         int root = rc.Root;
         if (rc.Dist.Length < n) { rc.Dist = new int[Math.Max(n, rc.Dist.Length * 2)]; rc.Order = new int[rc.Dist.Length]; }
@@ -845,6 +889,20 @@ public sealed class GasFireSim
         int head = 0, tail = 0;
         _bfsQueue[tail++] = root;
         rc.Dist[root] = 0;
+        // The hole mouth: every cell within the hole radius of the breach is a layer-0 cell (big holes are many cells wide).
+        float mr = rc.MouthRadius + 0.5f * _h;
+        if (rc.MouthRadius > 0.5f * _h)
+        {
+            float mr2 = mr * mr;
+            var mp = rc.MouthPos;
+            for (int i = 0; i < n; i++)
+            {
+                if (i == root || Vector3.DistanceSquared(p.Cells[i].Center, mp) > mr2) continue;
+                rc.Dist[i] = 0;
+                _bfsQueue[tail++] = i;
+            }
+        }
+        rc.MouthCount = tail;
         while (head < tail)
         {
             int i = _bfsQueue[head++];
@@ -890,7 +948,7 @@ public sealed class GasFireSim
             AddSpeed(ref rootCell, got, b.CellGasVolume, (double)_h * _h * dt);
             return result;
         }
-        EnsureRoute(rc, b, rootCell.Center);
+        EnsureRoute(rc, b, rc.MouthPos);
         int n = rc.OrderCount;
         long s = (long)(m * (b.CellGasVolume / b.GasVolume));
         if (s * n > m) s = m / n;
@@ -949,7 +1007,7 @@ public sealed class GasFireSim
             gas = default;
             return;
         }
-        EnsureRoute(rc, b, rootCell.Center);
+        EnsureRoute(rc, b, rc.MouthPos);
         int n = rc.OrderCount;
         long m = gas.Gas;
         long s = (long)(m * (b.CellGasVolume / b.GasVolume));
@@ -957,8 +1015,10 @@ public sealed class GasFireSim
         var order = rc.Order;
         var inflow = p.Inflow;
         for (int k = 0; k < n; k++) inflow[order[k]] = default;
-        inflow[rc.Root] = gas;
-        inflow[rc.Root].Fuel = 0;
+        gas.Fuel = 0;
+        // Bfs order is descending distance, so the mouth cells are the last MouthCount entries.
+        for (int k = 0, left = rc.MouthCount; k < rc.MouthCount; k++, left--)
+            inflow[order[n - 1 - k]].Add(gas.TakeShare(1, left));
         gas = default;
         var toRem = default(GasPacket);
         double h2dt = (double)_h * _h * Config.Dt, vc = b.CellGasVolume;
@@ -1259,8 +1319,9 @@ public sealed class GasFireSim
                 else if (c.Speed > cfg.BlowoutVelocity) { c.Burning = false; blown++; }
                 else if (o2f < cfg.MinO2Fraction || pc < cfg.MinBurnPressure) { c.Burning = false; starved++; }
             }
-            else if (c.Fuel > 0 && c.T >= cfg.IgnitionTemperature && o2f >= cfg.MinO2Fraction && pc >= cfg.MinBurnPressure && c.Speed <= cfg.BlowoutVelocity)
+            else if (c.Fuel > 0 && c.T >= cfg.IgnitionTemperature && o2f >= cfg.MinO2Fraction && pc >= cfg.MinBurnPressure)
             {
+                // Lights even in fast flow; the blowout check above puts it out again next step.
                 c.Burning = true;
             }
             int mod = c.AdjModule;

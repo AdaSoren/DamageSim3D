@@ -191,7 +191,8 @@ public sealed class CoarseBlock
     public double GasVolume { get; internal set; }
     public double CellGasVolume { get; internal set; }
     internal bool Touched;
-    internal double InitialPressure;
+    /// <summary>Block pressure when the simulation was created (Pa).</summary>
+    public double InitialPressure { get; internal set; }
 }
 
 /// <summary>Cached BFS layering of a patch from a hole's cell, used to route flow to/from the hole.</summary>
@@ -206,6 +207,9 @@ internal sealed class RouteCache
     public int[] Order = Array.Empty<int>();
     public int OrderCount;
     public int TotalExposed;
+    public Vector3 MouthPos;
+    public float MouthRadius, BfsMouthRadius = -1;
+    public int MouthCount;
 }
 
 /// <summary>A cone of fine gas blocks streaming out of a hole: rays × slices, advected one way.</summary>
