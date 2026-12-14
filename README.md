@@ -139,3 +139,7 @@ against 41.1 µs/shot for the pre-gas build on the same machine.
 ## Units and axes
 
 Distances are in metres, armour and calibre in mm, mass in kg and speed in m/s. Ship axes are +X bow, +Y port, +Z up, with the origin at the hull centre.
+
+## Licence
+
+DamageSim3D is free software under the GNU Lesser General Public License, version 3 or later. See `COPYING.LESSER` and `COPYING` (the GNU GPL v3, which the LGPL builds on). Bundled SDL is under the zlib licence.
