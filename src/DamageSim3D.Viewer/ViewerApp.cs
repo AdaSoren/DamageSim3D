@@ -1,5 +1,6 @@
 using System.Numerics;
 using DamageSim3D.Core.Ballistics;
+using DamageSim3D.Core.GasFire;
 using DamageSim3D.Core.Geometry;
 using DamageSim3D.Core.Model;
 using ImGuiNET;
@@ -38,14 +39,28 @@ public sealed class ViewerApp
     private bool _followImpact;
     private readonly List<string> _log = new();
 
+    // adaptive gas / fire
+    private bool _adaptive = true;
+    private GasFireSim _gas = null!;
+    private bool _gasPlaying = true;
+    private float _gasSpeed = 1f;
+    private double _gasAccum;
+    private readonly GasFireRenderer _gasRenderer = new();
+    private readonly GasFireViewOptions _gasOpt = new();
+    private bool _compactPanels;
+    private readonly double[] _stepHistory = new double[120];
+    private int _stepHistIdx;
+
     public ShipModel Ship => _ships[_shipIdx];
     public ShipDamageState State => _state;
     public IReadOnlyList<HitReplay3D> LastBatch => _batch;
+    public GasFireSim Gas => _gas;
 
     public ViewerApp()
     {
         _ships = _specs.Select(ShipLayout3DBuilder.Build).ToArray();
         _state = new ShipDamageState(Ship);
+        _gas = new GasFireSim(Ship);
         // JIT warm-up on throwaway states so the first displayed solve time is representative.
         foreach (var ship in _ships)
         {
@@ -53,6 +68,10 @@ public sealed class ViewerApp
             for (int i = 0; i < WeaponPresets.All.Count * 4; i++)
                 _solver.Fire(ship, scratch, new ShotRequest(WeaponPresets.All[i % WeaponPresets.All.Count], i * 37f, (i % 7) * 6f - 18f, Vector3.Zero, (ulong)i));
         }
+        // Gas / fire JIT warm-up (throwaway session) so the first displayed step cost is representative.
+        var warmGas = new DamageSession(_ships[0]);
+        warmGas.Fire(GasFireBenchmark.FuelTankShot(_ships[0], WeaponPresets.Aphe));
+        warmGas.Advance(0.5);
         ResetCamera();
     }
 
@@ -67,6 +86,7 @@ public sealed class ViewerApp
     {
         _shipIdx = i;
         _state = new ShipDamageState(Ship);
+        _gas = new GasFireSim(Ship);
         _batch.Clear();
         _aimX = _aimY = _aimZ = 0f;
         ResetCamera();
@@ -96,7 +116,9 @@ public sealed class ViewerApp
                 aim += new Vector3(rng.Range(-_spread, _spread), rng.Range(-_spread, _spread) * 0.3f, rng.Range(-_spread, _spread) * 0.5f);
             }
             var shot = new ShotRequest(_proj, az, el, aim, _seed++);
+            _solver.RecordBreaches = _adaptive;
             var r = _solver.Fire(Ship, _state, shot);
+            if (_adaptive) _gas.ApplyShot(r, _state);
             _batch.Add(r);
             _batchShotCounter++;
             _log.Insert(0, $"#{_batchShotCounter} {_proj.Warhead} -> {r.Verdict} ({r.SolveMicroseconds:F0} µs)");
@@ -131,6 +153,109 @@ public sealed class ViewerApp
         _playing = false;
     }
 
+    /// <summary>Runs gas / fire steps for <paramref name="seconds"/> of simulated time (at most 60 steps per frame).</summary>
+    public void AdvanceGas(double seconds)
+    {
+        _gasAccum += seconds;
+        double dt = _gas.Config.Dt;
+        int n = 0;
+        while (_gasAccum >= dt && n < 60)
+        {
+            _gas.Step(_state);
+            _gasAccum -= dt;
+            n++;
+            if (_gas.Stats.LastStepMicroseconds > 0)
+            {
+                _stepHistory[_stepHistIdx] = _gas.Stats.LastStepMicroseconds;
+                _stepHistIdx = (_stepHistIdx + 1) % _stepHistory.Length;
+            }
+        }
+        if (n == 60) _gasAccum = 0;
+    }
+
+    private void DrawGasPanel()
+    {
+        if (!ImGui.CollapsingHeader("Gas & Fire (adaptive)", ImGuiTreeNodeFlags.DefaultOpen)) return;
+        if (ImGui.Checkbox("Adaptive gas/fire sim", ref _adaptive))
+        {
+            _gas = new GasFireSim(Ship);
+            _log.Insert(0, _adaptive ? "Adaptive gas/fire ON (fresh atmosphere)" : "Adaptive gas/fire OFF (classic fire events)");
+        }
+        if (!_adaptive)
+        {
+            ImGui.TextDisabled("Classic model: fuel fires are one-shot events.");
+            return;
+        }
+        if (ImGui.Button(_gasPlaying ? "Pause sim" : "Play sim", new Vector2(80, 0))) _gasPlaying = !_gasPlaying;
+        ImGui.SameLine();
+        if (ImGui.Button("Step", new Vector2(45, 0))) { _gasPlaying = false; _gas.Step(_state); }
+        ImGui.SameLine();
+        if (ImGui.Button("+1 s", new Vector2(45, 0))) { _gasPlaying = false; for (int i = 0; i < 50; i++) _gas.Step(_state); }
+        ImGui.SameLine();
+        if (ImGui.Button("Run to settle", new Vector2(100, 0)))
+        {
+            int n = _gas.RunUntilSettled(120, _state);
+            _log.Insert(0, $"Gas sim: {n} steps to settle (t = {_gas.Time:F1} s)");
+        }
+        ImGui.SetNextItemWidth(200);
+        ImGui.SliderFloat("Sim speed", ref _gasSpeed, 0.05f, 10f, "%.2fx", ImGuiSliderFlags.Logarithmic);
+
+        var st = _gas.Stats;
+        var l = _gas.Ledger;
+        double avgUs = st.Steps > 0 ? st.TotalStepMicroseconds / st.Steps : 0;
+        ImGui.Text($"Sim time {_gas.Time:F2} s   steps {st.Steps}   {(_gas.IsSettled ? "settled" : "ACTIVE")}");
+        ImGui.Text($"Fine blocks {st.ActiveFineBlocks} / {_gas.Config.MaxActiveFineBlocks}  (cells {st.PatchCells}, plume {st.PlumeCells})");
+        ImGui.Text($"Peak {st.PeakActiveFineBlocks}   patches {st.Patches}   cones {st.Plumes}   holes {st.ActiveHoles}/{st.Holes}");
+        ImGui.Text($"Step cost {st.LastStepMicroseconds:F0} µs (avg {avgUs:F0}, max {st.MaxStepMicroseconds:F0})");
+        var hist = _stepHistory.Select(v => (float)v).ToArray();
+        ImGui.PlotLines("##steps", ref hist[0], hist.Length, _stepHistIdx, "step µs", 0f, MathF.Max(500f, hist.Max()), new Vector2(-1, 36));
+        ImGui.Text($"Vented {GasUnits.ToKg(l.VentedGas):F1} kg gas, {GasUnits.ToKg(l.VentedFuel):F1} kg fuel");
+        ImGui.TextColored(st.BurningCells > 0 ? new Vector4(1f, 0.6f, 0.2f, 1f) : new Vector4(0.7f, 0.7f, 0.7f, 1f),
+            $"Burning cells {st.BurningCells}   burned {GasUnits.ToKg(l.BurnedFuel):F2} kg fuel");
+        ImGui.Text($"Fire damage {st.FireDamageHp:F1} HP   starved {st.Starved}  blown {st.BlownOut}");
+        string cons = _gas.CheckConservation();
+        ImGui.TextColored(cons.Length == 0 ? new Vector4(0.4f, 1f, 0.4f, 1f) : new Vector4(1f, 0.3f, 0.3f, 1f),
+            cons.Length == 0 ? "Mass ledger: exact (in = held + vented + burned)" : $"Mass ledger: {cons}");
+        ImGui.Checkbox("Gas cells", ref _gasOpt.ShowGasCells); ImGui.SameLine();
+        ImGui.Checkbox("Fire", ref _gasOpt.ShowFire); ImGui.SameLine();
+        ImGui.Checkbox("Vent cones", ref _gasOpt.ShowPlumes);
+        ImGui.Checkbox("Slow leaks", ref _gasOpt.ShowCoarseVents); ImGui.SameLine();
+        ImGui.Checkbox("Pressure labels", ref _gasOpt.ShowPressureLabels); ImGui.SameLine();
+        ImGui.Checkbox("Quiet cells", ref _gasOpt.ShowQuietCells);
+        ImGui.SliderFloat("Cell alpha", ref _gasOpt.CellAlpha, 0.05f, 1f);
+        ImGui.TextDisabled("blue = low p, cyan = 1 atm, white = high p / fast;");
+        ImGui.TextDisabled("orange = fire, yellow-green = fuel spray");
+        if (ImGui.TreeNode("Gas/fire events"))
+        {
+            var ev = _gas.Events;
+            for (int i = ev.Count - 1; i >= Math.Max(0, ev.Count - 14); i--)
+                ImGui.TextUnformatted($"{ev[i].Time,6:F2}s {ev[i].Note}");
+            ImGui.TreePop();
+        }
+    }
+
+    /// <summary>Screenshot scene: APHE into the Xerxes' fuel tank, gas sim advanced until the vents and fire are well developed.</summary>
+    public void PrepareGasDemo()
+    {
+        _weaponIdx = 2;
+        _proj = WeaponPresets.All[_weaponIdx];
+        var tank = Ship.Modules.First(m => m.Category == ComponentCategory.FuelTank);
+        var c = tank.Box.Center;
+        _az = c.Y >= 0 ? 90f : 270f; _el = 5f; _aimX = c.X; _aimY = c.Y; _aimZ = c.Z;
+        _seed = 42;
+        Fire(1);
+        _playTime = BatchDuration;
+        _playing = false;
+        for (int i = 0; i < 12; i++) _gas.Step(_state);
+        _gasPlaying = false;
+        _opt.ShowCallouts = false;
+        _opt.ModuleAlpha = 0.35f;
+        _compactPanels = true;
+        _cam.Target = new Vector3(c.X, c.Y * 0.6f, c.Z);
+        _cam.Distance = MathF.Max(14f, Ship.Spec.BeamM * 2.2f);
+        _cam.SetView(c.Y >= 0 ? 70f : 290f, 30f);
+    }
+
     private float BatchDuration => _batch.Count == 0 ? 0f : _batch.Max(b => b.Duration);
 
     public void Frame(float dt)
@@ -163,12 +288,16 @@ public sealed class ViewerApp
             if (_playTime >= dur) { _playTime = dur; _playing = false; }
         }
 
+        // ---- adaptive gas / fire time (simulated seconds, independent of the hit-cam's slow motion) ----
+        if (_adaptive && _gasPlaying) AdvanceGas(dt * _gasSpeed);
+
         _cam.Update(vpMin, vpSize);
         var dl = ImGui.GetBackgroundDrawList();
         dl.AddRectFilledMultiColor(vpMin, vpMin + vpSize, XRayRenderer.Rgba(0.06f, 0.07f, 0.10f, 1f), XRayRenderer.Rgba(0.06f, 0.07f, 0.10f, 1f),
             XRayRenderer.Rgba(0.02f, 0.02f, 0.04f, 1f), XRayRenderer.Rgba(0.02f, 0.02f, 0.04f, 1f));
         dl.PushClipRect(vpMin, vpMin + vpSize, true);
         _renderer.Draw(dl, _cam, Ship, _state, _batch, _playTime, MathF.Max(dur * 0.15f, 1e-5f), _opt, _opt.ShowAimPreview ? CurrentAim() : null);
+        if (_adaptive) _gasRenderer.Draw(dl, _cam, _gas, _gasOpt);
         DrawAxesGizmo(dl, vpMin + new Vector2(50, 75));
         dl.AddText(vpMin + new Vector2(12, 10), XRayRenderer.Rgba(0.8f, 0.9f, 1f, 0.9f),
             $"{Ship.Spec.Name}   |   {_proj.Name}   |   shots fired: {_state.ShotsFired}");
@@ -199,6 +328,7 @@ public sealed class ViewerApp
         ImGui.SetNextWindowSize(new Vector2(LeftW, display.Y), ImGuiCond.Always);
         ImGui.Begin("Controls", ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoCollapse);
 
+        if (_compactPanels) ImGui.SetNextItemOpen(false, ImGuiCond.Once);
         if (ImGui.CollapsingHeader("Ship", ImGuiTreeNodeFlags.DefaultOpen))
         {
             int si = _shipIdx;
@@ -225,6 +355,7 @@ public sealed class ViewerApp
             }
         }
 
+        if (_compactPanels) ImGui.SetNextItemOpen(false, ImGuiCond.Once);
         if (ImGui.CollapsingHeader("Weapon / Warhead", ImGuiTreeNodeFlags.DefaultOpen))
         {
             string[] wn = { "Railgun AP", "Autocannon AP", "APHE", "HEAT", "HESH", "HE" };
@@ -263,6 +394,7 @@ public sealed class ViewerApp
             if (ImGui.SmallButton("Reset weapon to preset")) _proj = WeaponPresets.All[_weaponIdx];
         }
 
+        if (_compactPanels) ImGui.SetNextItemOpen(false, ImGuiCond.Once);
         if (ImGui.CollapsingHeader("Aim & Fire", ImGuiTreeNodeFlags.DefaultOpen))
         {
             var s = Ship.Spec;
@@ -282,10 +414,13 @@ public sealed class ViewerApp
             if (ImGui.Button("Reset Ship", new Vector2(120, 26)))
             {
                 _state = new ShipDamageState(Ship);
+                _gas = new GasFireSim(Ship);
                 _batch.Clear();
                 _log.Insert(0, "Ship repaired");
             }
         }
+
+        DrawGasPanel();
 
         if (ImGui.CollapsingHeader("View", ImGuiTreeNodeFlags.DefaultOpen))
         {

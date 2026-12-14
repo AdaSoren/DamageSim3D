@@ -46,7 +46,11 @@ style.WindowRounding = 4f;
 style.FrameRounding = 3f;
 var backend = new ImGuiSdl3Backend(window, renderer);
 var app = new ViewerApp();
-if (screenshot != null) app.PrepareDemo();
+if (screenshot != null)
+{
+    if (args.Contains("--classic-demo")) app.PrepareDemo();
+    else app.PrepareGasDemo();
+}
 else app.Fire(1);
 
 bool running = true;
@@ -120,7 +124,33 @@ internal static class Smoke
                 if (r.Verdict == ShotVerdict.Miss) failures++;
             }
         }
-        Console.WriteLine(failures == 0 ? "SMOKE OK" : $"SMOKE FAILED ({failures} misses)");
+        // Adaptive gas / fire: every preset x warhead at the fuel tank, 3 s of simulated time, exact ledger required.
+        Console.WriteLine();
+        Console.WriteLine($"{"Ship",-28} {"Warhead",-8} {"Holes",5} {"FineBlk",7} {"Cones",5} {"Burning",7} {"Vent kg",8} {"µs/step",8} Ledger");
+        foreach (var spec in ShipPresets.All)
+        {
+            var ship = ShipLayout3DBuilder.Build(spec);
+            foreach (var p in WeaponPresets.All)
+            {
+                var session = new DamageSim3D.Core.GasFire.DamageSession(ship);
+                session.Fire(DamageSim3D.Core.GasFire.GasFireBenchmark.FuelTankShot(ship, p));
+                var g = session.Gas!;
+                int peakFine = 0, peakCones = 0, peakBurn = 0;
+                for (int i = 0; i < 150; i++)
+                {
+                    session.Step();
+                    peakFine = Math.Max(peakFine, g.Stats.ActiveFineBlocks);
+                    peakCones = Math.Max(peakCones, g.Stats.Plumes);
+                    peakBurn = Math.Max(peakBurn, g.Stats.BurningCells);
+                }
+                string ledger = g.CheckConservation();
+                double us = g.Stats.Steps > 0 ? g.Stats.TotalStepMicroseconds / g.Stats.Steps : 0;
+                Console.WriteLine($"{spec.Name,-28} {p.Warhead,-8} {g.Holes.Count,5} {peakFine,7} {peakCones,5} {peakBurn,7} " +
+                                  $"{DamageSim3D.Core.GasFire.GasUnits.ToKg(g.Ledger.VentedTotal),8:F1} {us,8:F0} {(ledger.Length == 0 ? "exact" : ledger)}");
+                if (ledger.Length > 0 || peakFine > g.Config.MaxActiveFineBlocks) failures++;
+            }
+        }
+        Console.WriteLine(failures == 0 ? "SMOKE OK" : $"SMOKE FAILED ({failures} failures)");
         return failures == 0 ? 0 : 2;
     }
 }
