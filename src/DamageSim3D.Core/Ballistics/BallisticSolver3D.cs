@@ -50,6 +50,13 @@ public sealed class BallisticSolver3D
     private ProjectileSpec _p = null!;
     private DetRng _rng;
 
+    /// <summary>
+    /// When true, every hole the shot makes (hull and bulkhead perforations, module wall hits, blast ruptures) is added to
+    /// <see cref="HitReplay3D.Breaches"/> for the adaptive gas / fire simulation. Off by default; recording never changes
+    /// the ballistic result or the RNG sequence.
+    /// </summary>
+    public bool RecordBreaches { get; set; }
+
     // ---------------------------------------------------------------- public helpers
 
     /// <summary>Line-of-sight thickness t / cos θ (cos clamped at <see cref="MinCos"/>).</summary>
@@ -204,6 +211,12 @@ public sealed class BallisticSolver3D
                     float dmg = MathF.Min(250f, p.CalibreMm * 0.5f + 0.02f * deposited);
                     Emit(endPoint, 0.5f * (v + MathF.Max(vAfter, 1f)));
                     DamageModule(hit.Index, dmg, _time, SegmentKind.Shell);
+                    if (RecordBreaches)
+                    {
+                        float hd = p.CalibreMm * 1.2f / 1000f;
+                        ModuleBreach(hit.Index, pos + dir * enter, hd, SegmentKind.Shell);
+                        if (!stopped) ModuleBreach(hit.Index, endPoint, hd, SegmentKind.Shell);
+                    }
                     v = vAfter;
                     if (stopped)
                     {
@@ -269,6 +282,7 @@ public sealed class BallisticSolver3D
                         imp.AngleDeg, imp.NominalMm, eff, pen, true, v, vr, imp.Overmatch ? "Overmatch" : "");
                     _replay.Events.Add(e);
                     SetFirstImpact(e, ShotVerdict.Penetration);
+                    if (RecordBreaches) PlateBreach(plate, point, dir, p.CalibreMm * 1.2f / 1000f, _segKind);
                     if (armed) fuseRemaining -= hit.T;
 
                     // Normalisation towards the plate normal (steel AP only, a few degrees).
@@ -452,6 +466,7 @@ public sealed class BallisticSolver3D
                 if (len > 1e-4f && _ship.Bvh.RaycastFirstPlate(point, to / len, 1e-3f, len) != null) dmg *= 0.25f;
             }
             if (dmg > 0.5f) DamageModule(i, dmg, time, source);
+            if (RecordBreaches && dmg > 15f) ModuleBreach(i, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max), 0.05f + dmg / 300f, source);
         }
     }
 
@@ -552,6 +567,7 @@ public sealed class BallisticSolver3D
                     var e = new ReplayEvent(exit ? EventKind.Exit : EventKind.Perforation, tHit, at, plate.Index, plate.Name,
                         imp.AngleDeg, imp.NominalMm, imp.EffectiveMm, before, true, JetSpeed, JetSpeed, "HEAT jet perforation");
                     _replay.Events.Add(e);
+                    if (RecordBreaches) PlateBreach(plate, at, dir, MathF.Max(0.012f, p.CalibreMm * 0.3f / 1000f), SegmentKind.HeatJet);
                     if (first)
                     {
                         SetFirstImpact(e, ShotVerdict.Penetration);
@@ -584,6 +600,12 @@ public sealed class BallisticSolver3D
                 float absorb = m.RhaMmPerMetre * path;
                 float dmg = 20f + 0.08f * jetPen + 4f * MathF.Min(path, 3f);
                 DamageModule(hit.Index, dmg, time + hit.T / JetSpeed, SegmentKind.HeatJet);
+                if (RecordBreaches)
+                {
+                    float jd = MathF.Max(0.02f, p.CalibreMm * 0.3f / 1000f);
+                    ModuleBreach(hit.Index, start + dir * hit.T, jd, SegmentKind.HeatJet);
+                    if (jetPen > absorb) ModuleBreach(hit.Index, start + dir * hit.TExit, jd, SegmentKind.HeatJet);
+                }
                 jetPen -= absorb;
                 if (jetPen <= 0f) { end = hit.T + path * 0.5f; travelled = end; break; }
                 travelled = hit.TExit;
@@ -645,6 +667,7 @@ public sealed class BallisticSolver3D
         if (p.Warhead == WarheadType.HE) SetFirstImpact(e, breach ? ShotVerdict.HeBreach : ShotVerdict.HeExternal);
         if (breach)
         {
+            if (RecordBreaches) PlateBreach(plate, point, -plate.Normal, 0.2f + 0.35f * cr, SegmentKind.BurstFragment);
             var nIn = -plate.Normal;
             var inner = point + nIn * 0.05f;
             int n = Math.Clamp((int)(20 + 6 * tnt), 20, 90);
@@ -681,6 +704,7 @@ public sealed class BallisticSolver3D
             float d = mods[i].Box.DistanceTo(point);
             if (d >= radius) continue;
             DamageModule(i, 30f * cr * (1f - d / radius), time, SegmentKind.HeFragment);
+            if (RecordBreaches) ModuleBreach(i, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max), 0.05f, SegmentKind.HeFragment);
         }
     }
 
@@ -703,6 +727,7 @@ public sealed class BallisticSolver3D
                 float cos = MathF.Max(MathF.Abs(Vector3.Dot(dir, plate.Normal)), MinCos);
                 float eff = plate.RhaThicknessMm / cos;
                 if (plate.Kind == PlateKind.Hull || pen < eff) { end = hit.T; break; }
+                if (RecordBreaches) PlateBreach(plate, origin + dir * hit.T, dir, 0.02f, kind);
                 pen -= eff;
             }
             else
@@ -712,12 +737,51 @@ public sealed class BallisticSolver3D
                 float vEff = speed * MathF.Sqrt(MathF.Max(pen / penMm, 0f));
                 float ke = 0.5f * massKg * vEff * vEff / 1000f;
                 DamageModule(hit.Index, 1f + 0.25f * ke, time + hit.T / speed, kind);
+                if (RecordBreaches) ModuleBreach(hit.Index, origin + dir * hit.T, 0.02f, kind);
                 float absorb = m.RhaMmPerMetre * path;
                 if (absorb >= pen) { end = hit.T + path * (pen / MathF.Max(absorb, 1e-6f)); pen = 0f; break; }
                 pen -= absorb;
             }
         }
         _replay.Segments.Add(new ReplaySegment(kind, origin, origin + dir * end, time, time + end / MathF.Max(speed, 1f)));
+    }
+
+    // ---------------------------------------------------------------- breach recording (adaptive gas / fire sim)
+
+    private void PlateBreach(in Plate plate, Vector3 point, Vector3 dir, float diameterM, SegmentKind source)
+    {
+        bool hull = plate.Kind == PlateKind.Hull;
+        var n = hull ? plate.Normal : (dir.X >= 0f ? Vector3.UnitX : -Vector3.UnitX);
+        _replay.Breaches.Add(new BreachRecord(hull ? BreachKind.Hull : BreachKind.Bulkhead, point, n, diameterM, plate.Index, -1, false,
+            source, _time));
+    }
+
+    private void ModuleBreach(int index, Vector3 at, float diameterM, SegmentKind source)
+    {
+        var box = _ship.Modules[index].Box;
+        var (p, n) = NearestFace(box, at);
+        _replay.Breaches.Add(new BreachRecord(BreachKind.ModuleWall, p, n, diameterM, -1, index, _state.Hp[index] <= 0f, source, _time));
+    }
+
+    /// <summary>The box face nearest to <paramref name="at"/>: the point snapped onto it and its outward normal.</summary>
+    public static (Vector3 Point, Vector3 Normal) NearestFace(Aabb box, Vector3 at)
+    {
+        var c = Vector3.Clamp(at, box.Min, box.Max);
+        Span<float> d = stackalloc float[6];
+        d[0] = c.X - box.Min.X; d[1] = box.Max.X - c.X;
+        d[2] = c.Y - box.Min.Y; d[3] = box.Max.Y - c.Y;
+        d[4] = c.Z - box.Min.Z; d[5] = box.Max.Z - c.Z;
+        int best = 0;
+        for (int i = 1; i < 6; i++) if (d[i] < d[best]) best = i;
+        return best switch
+        {
+            0 => (c with { X = box.Min.X }, -Vector3.UnitX),
+            1 => (c with { X = box.Max.X }, Vector3.UnitX),
+            2 => (c with { Y = box.Min.Y }, -Vector3.UnitY),
+            3 => (c with { Y = box.Max.Y }, Vector3.UnitY),
+            4 => (c with { Z = box.Min.Z }, -Vector3.UnitZ),
+            _ => (c with { Z = box.Max.Z }, Vector3.UnitZ),
+        };
     }
 
     // ---------------------------------------------------------------- module damage & hazards
@@ -778,6 +842,7 @@ public sealed class BallisticSolver3D
             float radius = 2.5f + 1.2f * MathF.Cbrt(MathF.Max(m.Spec.MassKg / 1000f, 0.1f));
             _replay.Events.Add(new ReplayEvent(EventKind.AmmoDetonation, time, c, Note: $"{m.Name} ammunition detonated (r = {radius:F1} m)"));
             if (_state.Hp[idx] > 0f) DamageModule(idx, _state.Hp[idx], time, SegmentKind.Detonation);
+            if (RecordBreaches) ModuleBreach(idx, c, 1.0f, SegmentKind.Detonation);
             for (int i = 0; i < 24; i++)
             {
                 var d = SphereDir();

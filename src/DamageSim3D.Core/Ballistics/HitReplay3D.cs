@@ -70,6 +70,26 @@ public sealed record ReplayEvent(
     float VelocityAfter = 0f,
     string Note = "");
 
+/// <summary>What kind of wall a breach opened.</summary>
+public enum BreachKind : byte
+{
+    /// <summary>Outer hull plate: the compartment behind it now vents to vacuum.</summary>
+    Hull,
+    /// <summary>Transverse bulkhead: the two compartments either side are now connected.</summary>
+    Bulkhead,
+    /// <summary>A module's outer wall: the module is connected to the compartment around it.</summary>
+    ModuleWall,
+}
+
+/// <summary>
+/// A hole made by the shot, recorded only when <see cref="BallisticSolver3D.RecordBreaches"/> is on (it feeds the adaptive
+/// gas / fire simulation). <see cref="Normal"/> points out of the breached volume (outward for hull and module walls, along
+/// the shell's travel for bulkheads). <see cref="DiameterM"/> is the equivalent hole diameter.
+/// </summary>
+public readonly record struct BreachRecord(
+    BreachKind Kind, Vector3 Position, Vector3 Normal, float DiameterM, int PlateIndex, int ModuleIndex, bool ModuleDestroyed,
+    SegmentKind Source, float Time);
+
 public readonly record struct ModuleHit(int ModuleIndex, string ModuleId, float Time, float HpBefore, float HpAfter, bool Destroyed, SegmentKind Source);
 
 /// <summary>Everything one shot did, with timestamps for slow-motion playback.</summary>
@@ -84,6 +104,16 @@ public sealed class HitReplay3D
     public List<ReplaySegment> Segments { get; } = new();
     public List<ReplayEvent> Events { get; } = new();
     public List<ModuleHit> ModuleHits { get; } = new();
+
+    private List<BreachRecord>? _breaches;
+
+    /// <summary>
+    /// Holes the shot made (hull, bulkhead, module walls). Empty unless the solver had
+    /// <see cref="BallisticSolver3D.RecordBreaches"/> on. Not part of <see cref="ToDeterministicBytes"/>, so recording breaches
+    /// never changes the classic replay.
+    /// </summary>
+    public List<BreachRecord> Breaches => _breaches ??= new List<BreachRecord>();
+    public bool HasBreaches => _breaches is { Count: > 0 };
 
     public ShotVerdict Verdict { get; set; } = ShotVerdict.Miss;
 

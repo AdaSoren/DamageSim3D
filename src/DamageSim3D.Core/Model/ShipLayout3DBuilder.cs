@@ -132,6 +132,64 @@ public static class ShipLayout3DBuilder
         return new ShipModel(spec, plates, modules, bulkheadStations.Select(X).ToArray(), verts, indices);
     }
 
+    /// <summary>Area of the unit octagon profile (half-beam = half-height = 1).</summary>
+    public const float UnitProfileArea = 3.52f;
+
+    /// <summary>
+    /// Hull fractions (0 = stern, 1 = bow) bounding the five internal spaces separated by the four bulkheads:
+    /// aft peak, engineering, midship, bow, fore peak.
+    /// </summary>
+    public static readonly float[] SpaceBounds = { 0f, EngineeringStart, EngineeringEnd, MidshipEnd, BowEnd, 1f };
+    public static readonly string[] SpaceNames = { "Aft peak", "Engineering space", "Midship space", "Bow space", "Fore peak" };
+
+    /// <summary>Space index (0..4) for a module compartment.</summary>
+    public static int SpaceOf(Compartment c) => c switch
+    {
+        Compartment.Engineering => 1,
+        Compartment.Midship => 2,
+        _ => 3,
+    };
+
+    /// <summary>Hull cross-section at ship X: half-width, half-height and the vertical centre of the octagon.</summary>
+    public static (float HalfY, float HalfZ, float ZCentre) SectionAt(ShipSpec spec, float x)
+    {
+        float L = spec.LengthM;
+        float frac = Math.Clamp((x + L * 0.5f) / L, 0f, 1f);
+        var st = Interp(frac);
+        float B = spec.BeamM * 0.5f, H = spec.HeightM * 0.5f;
+        return (B * st.Sy, H * st.Sz, st.ZOff * H);
+    }
+
+    /// <summary>Hull cross-section area (m²) at ship X.</summary>
+    public static float SectionArea(ShipSpec spec, float x)
+    {
+        var (hy, hz, _) = SectionAt(spec, x);
+        return UnitProfileArea * hy * hz;
+    }
+
+    /// <summary>True when <paramref name="p"/> is inside the hull, at least <paramref name="inset"/> m from the skin (approximately).</summary>
+    public static bool InsideHull(ShipSpec spec, Vector3 p, float inset = 0f)
+    {
+        float L = spec.LengthM;
+        if (p.X < -L * 0.5f + inset || p.X > L * 0.5f - inset) return false;
+        var (hy, hz, zc) = SectionAt(spec, p.X);
+        hy -= inset; hz -= inset;
+        if (hy <= 0f || hz <= 0f) return false;
+        float u = MathF.Abs(p.Y) / hy, w = MathF.Abs(p.Z - zc) / hz;
+        // Octagon: |u| <= 1, |w| <= 1 and the chamfer edge from (1, 0.4) to (0.6, 1).
+        return u <= 1f && w <= 1f && 0.6f * u + 0.4f * w <= 0.76f;
+    }
+
+    /// <summary>Hull volume (m³) between two ship X positions (Simpson integration of the section area).</summary>
+    public static float HullVolumeBetween(ShipSpec spec, float x0, float x1, int samples = 32)
+    {
+        if (x1 <= x0) return 0f;
+        int n = samples % 2 == 0 ? samples : samples + 1;
+        float h = (x1 - x0) / n, sum = SectionArea(spec, x0) + SectionArea(spec, x1);
+        for (int i = 1; i < n; i++) sum += SectionArea(spec, x0 + i * h) * (i % 2 == 1 ? 4f : 2f);
+        return sum * h / 3f;
+    }
+
     private static Station Interp(float frac)
     {
         if (frac <= Stations[0].XFrac) return Stations[0];
