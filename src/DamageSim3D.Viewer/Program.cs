@@ -8,6 +8,12 @@ using SDL3;
 
 if (args.Contains("--smoke"))
     return Smoke.Run();
+if (args.Contains("--gasbench"))
+{
+    Console.WriteLine(DamageSim3D.Core.GasFire.GasFireBenchmark.Header);
+    var rows = DamageSim3D.Core.GasFire.GasFireBenchmark.RunAll(60, r => Console.WriteLine(DamageSim3D.Core.GasFire.GasFireBenchmark.Format(r)));
+    return rows.All(r => r.Conservation == "exact") ? 0 : 3;
+}
 
 int maxFrames = -1;
 int fi = Array.IndexOf(args, "--frames");
