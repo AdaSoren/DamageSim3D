@@ -10,6 +10,11 @@ settled, with exact mass bookkeeping. See [docs/gasfire.md](docs/gasfire.md).
 
 ![Venting and fire](docs/gasfire.png)
 
+A headless **whole-planet asteroid impact** mode applies the same split-and-merge block idea to a 3D Earth (core to ocean):
+a 1.5e12 kg asteroid at 17 km/s, octree blocks from 512 km down to 250 m, closed-form ballistic ejecta and exact mass and
+energy ledgers. The whole impact resolves in about 10 s (500 m blocks) to 50 s (250 m blocks) of real time at 6 threads.
+See [docs/planet-impact.md](docs/planet-impact.md).
+
 ## Solution layout
 
 | Project | What it is |
@@ -34,6 +39,7 @@ Viewer command-line options:
 - `--frames N` quits after N frames.
 - `--smoke` also runs the gas / fire simulation for 3 s after a fuel-tank hit, for every preset and warhead, and requires an exact mass ledger.
 - `--gasbench` runs the gas / fire benchmark (every preset × weapon, run until settled) and prints a table.
+- `--planet [--preset coarse|medium|fine] [--all] [--history] [--determinism]` runs the whole-planet impact headless and prints real time, block counts, crater and ledgers; `--planet-screenshot out.png` also writes a cross-section. See [docs/planet-impact.md](docs/planet-impact.md).
 - `--screenshot out.bmp` renders the venting + fire demo (an APHE hit on the Xerxes fuel tank), saves the framebuffer and quits. Add `--classic-demo` to get the original APHE hit-cam shot instead.
 
 ### Viewer controls

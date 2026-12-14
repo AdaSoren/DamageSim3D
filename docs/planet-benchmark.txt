@@ -1,0 +1,91 @@
+# Planet impact benchmark: viewer --planet --all --history (6 threads, i7-13620H laptop, 16 GB).
+# Other jobs were running (load average 4 to 10 during this run), so real times are noisy: a repeat medium run took 13.2 s.
+
+[coarse] init 0.22 s, nodes 34528, finest block 1000 m, threads 6
+stop: CraterStable: crater stopped growing at t = 20.0 s: over the last 4 s volume changed +0.4 km³ (+2.0 %) and depth -31 m (threshold +3 %)
+phases ms: topology 384, derive 285, faces 464, gather 503, ejecta 232, regrid 270, checks 817
+REAL TIME 3.5 s (init 0.2, dynamic 3.0, finish 0.3) at 6 threads; peak memory 0.20 GB
+simulated 20.0 s in 318 steps; stop: CraterStable; crater stable at 20.0 s
+  crater stopped growing at t = 20.0 s: over the last 4 s volume changed +0.4 km³ (+2.0 %) and depth -31 m (threshold +3 %)
+leaves peak 61783, final 61783; by level (peak): L0:32748 L1:140 L2:196 L3:196 L4:182 L5:266 L6:551 L7:1977 L8:4821 L9:20760
+leaves by level (final): L0:32748 L1:132 L2:196 L3:196 L4:180 L5:240 L6:533 L7:1977 L8:4821 L9:20760; peak awake 26945
+ejecta: launched 228129 parcels (1.08E+014 kg), landed 228044, escaped 85 (4.81E+006 kg), peak in flight 228044
+transient crater: depth 1345 m, radius 3.00 km, volume 21.6 km³, rim 49 m, deepest column 1346 m
+final crater:     depth 973 m, radius 4.00 km, volume 22.7 km³, rim 49 m, deepest column 976 m
+settle: 156 columns, 6 sweeps, 200 moves, 7.1 km³ moved, heat 2.52E+017 J, converged True; grid kinetic energy at freeze 4.29E+018 J (2.0% of impact)
+energy at freeze (share of impact 2.170E+020 J): heat 13.7%, kinetic 2.0%, elastic 0.3%, far field 0.0%, ejecta in flight 79.2%, escaped 0.00%, potential ledger 5.1%, negative heat -0.31%
+energy at end (share of impact 2.170E+020 J): heat 61.2%, kinetic 0.0%, elastic 0.4%, far field 34.4%, ejecta in flight 0.0%, escaped 0.00%, potential ledger 4.0%, negative heat -0.07%
+ledgers: exact (mass and energy drift 0); energy budget ratio max 1.001, final 0.960; energy split error (negative heat) max 0.3% of impact
+| sim time (s) | real time (s) | depth (m) | radius (km) | volume (km³) | grid KE / impact | energy ratio | energy split error | blocks | awake | ejecta in flight |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.0 | 0.0 | 0 | 0.00 | 0.0 | 99.3 % | 1.000 | -0.0 % | 0 | 4 | 0 |
+| 2.0 | 0.2 | 279 | 2.00 | 2.1 | 4.3 % | 1.001 | 0.0 % | 46,621 | 10,819 | 37,757 |
+| 5.1 | 0.5 | 852 | 3.00 | 11.1 | 3.8 % | 0.995 | 0.0 % | 52,613 | 16,344 | 79,527 |
+| 8.0 | 0.9 | 1177 | 3.00 | 16.3 | 3.1 % | 0.980 | 0.1 % | 55,644 | 17,821 | 115,353 |
+| 10.1 | 1.3 | 1285 | 3.00 | 18.5 | 2.8 % | 0.972 | 0.2 % | 56,820 | 21,030 | 141,061 |
+| 13.0 | 1.8 | 1364 | 3.00 | 20.5 | 2.4 % | 0.965 | 0.2 % | 58,297 | 22,572 | 176,794 |
+| 15.1 | 2.1 | 1376 | 3.00 | 21.2 | 2.3 % | 0.960 | 0.3 % | 59,599 | 20,934 | 199,348 |
+| 18.0 | 2.6 | 1362 | 3.00 | 21.6 | 2.1 % | 0.953 | 0.3 % | 61,209 | 23,098 | 221,712 |
+| 20.0 | 3.0 | 1345 | 3.00 | 21.6 | 2.0 % | 0.949 | 0.3 % | 61,783 | 26,684 | 228,044 |
+Saved cross-section to /mnt/66ce56a7-ded9-4732-8e62-e7fddd14c939/Programing/DamageSim3D/docs/planet-impact-coarse.png
+
+[medium] init 0.18 s, nodes 34848, finest block 500 m, threads 6
+stop: CraterStable: crater stopped growing at t = 20.0 s: over the last 4 s volume changed +1.6 km³ (+2.9 %) and depth +25 m (threshold +3 %)
+phases ms: topology 2201, derive 2281, faces 4137, gather 3364, ejecta 762, regrid 965, checks 1705
+REAL TIME 16.3 s (init 0.2, dynamic 15.4, finish 0.7) at 6 threads; peak memory 0.41 GB
+simulated 20.0 s in 633 steps; stop: CraterStable; crater stable at 20.0 s
+  crater stopped growing at t = 20.0 s: over the last 4 s volume changed +1.6 km³ (+2.9 %) and depth +25 m (threshold +3 %)
+leaves peak 120471, final 120471; by level (peak): L0:32748 L1:140 L2:140 L3:140 L4:140 L5:224 L6:428 L7:1111 L8:5538 L9:12391 L10:67664
+leaves by level (final): L0:32748 L1:140 L2:140 L3:140 L4:128 L5:172 L6:412 L7:1063 L8:5538 L9:12326 L10:67664; peak awake 85434
+ejecta: launched 303003 parcels (1.31E+014 kg), landed 279799, escaped 23204 (5.68E+009 kg), peak in flight 279799
+transient crater: depth 2238 m, radius 4.50 km, volume 54.0 km³, rim 132 m, deepest column 2431 m
+final crater:     depth 1397 m, radius 5.00 km, volume 50.4 km³, rim 138 m, deepest column 1474 m
+settle: 716 columns, 42 sweeps, 12001 moves, 69.5 km³ moved, heat 7.40E+017 J, converged True; grid kinetic energy at freeze 3.43E+018 J (1.6% of impact)
+energy at freeze (share of impact 2.170E+020 J): heat 14.3%, kinetic 1.6%, elastic 0.9%, far field 0.0%, ejecta in flight 75.1%, escaped 0.65%, potential ledger 8.0%, negative heat -0.47%
+energy at end (share of impact 2.170E+020 J): heat 73.1%, kinetic 0.0%, elastic 1.1%, far field 18.5%, ejecta in flight 0.0%, escaped 0.65%, potential ledger 6.8%, negative heat -0.06%
+ledgers: exact (mass and energy drift 0); energy budget ratio max 1.001, final 0.932; energy split error (negative heat) max 0.5% of impact
+| sim time (s) | real time (s) | depth (m) | radius (km) | volume (km³) | grid KE / impact | energy ratio | energy split error | blocks | awake | ejecta in flight |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.0 | 0.0 | 0 | 0.00 | 0.0 | 99.0 % | 1.000 | -0.0 % | 0 | 8 | 0 |
+| 2.0 | 0.3 | 793 | 2.50 | 6.3 | 9.0 % | 1.000 | 0.0 % | 63,295 | 24,162 | 51,175 |
+| 5.0 | 1.7 | 1810 | 3.00 | 23.6 | 6.8 % | 0.992 | 0.0 % | 92,310 | 51,797 | 126,163 |
+| 7.0 | 2.7 | 2061 | 3.50 | 33.8 | 5.6 % | 0.974 | 0.1 % | 100,017 | 62,580 | 175,242 |
+| 10.0 | 4.4 | 2181 | 4.00 | 43.9 | 4.1 % | 0.953 | 0.3 % | 110,076 | 72,786 | 227,073 |
+| 13.0 | 8.0 | 2195 | 4.00 | 48.0 | 3.1 % | 0.942 | 0.3 % | 115,830 | 75,248 | 253,062 |
+| 16.0 | 10.6 | 2227 | 4.50 | 53.0 | 2.3 % | 0.932 | 0.4 % | 118,217 | 82,370 | 268,195 |
+| 19.0 | 14.8 | 2239 | 4.50 | 53.9 | 1.7 % | 0.923 | 0.5 % | 119,946 | 79,929 | 278,015 |
+| 20.0 | 15.4 | 2238 | 4.50 | 54.0 | 1.6 % | 0.920 | 0.5 % | 120,471 | 84,940 | 279,799 |
+Saved cross-section to /mnt/66ce56a7-ded9-4732-8e62-e7fddd14c939/Programing/DamageSim3D/docs/planet-impact-medium.png
+
+[fine] init 0.18 s, nodes 35872, finest block 250 m, threads 6
+stop: CraterStable: crater stopped growing at t = 19.0 s: over the last 4 s volume changed +0.5 km³ (+1.0 %) and depth -38 m (threshold +3 %)
+phases ms: topology 7568, derive 6443, faces 14723, gather 10519, ejecta 2787, regrid 2448, checks 3414
+REAL TIME 52.0 s (init 0.2, dynamic 47.9, finish 3.9) at 6 threads; peak memory 1.18 GB
+simulated 19.0 s in 955 steps; stop: CraterStable; crater stable at 19.0 s
+  crater stopped growing at t = 19.0 s: over the last 4 s volume changed +0.5 km³ (+1.0 %) and depth -38 m (threshold +3 %)
+leaves peak 341335, final 341335; by level (peak): L0:32748 L1:140 L2:140 L3:140 L4:140 L5:224 L6:440 L7:931 L8:4201 L9:8586 L10:21250 L11:272632
+leaves by level (final): L0:32748 L1:140 L2:140 L3:140 L4:128 L5:176 L6:428 L7:931 L8:4201 L9:8438 L10:21233 L11:272632; peak awake 300354
+ejecta: launched 630386 parcels (1.74E+014 kg), landed 618527, escaped 11859 (1.01E+009 kg), peak in flight 618527
+transient crater: depth 2207 m, radius 4.25 km, volume 45.4 km³, rim 125 m, deepest column 3314 m
+final crater:     depth 1322 m, radius 5.25 km, volume 46.8 km³, rim 146 m, deepest column 1474 m
+settle: 3022 columns, 109 sweeps, 65868 moves, 61.8 km³ moved, heat 7.43E+017 J, converged True; grid kinetic energy at freeze 5.12E+018 J (2.4% of impact)
+energy at freeze (share of impact 2.170E+020 J): heat 25.9%, kinetic 2.4%, elastic 2.7%, far field 0.0%, ejecta in flight 70.9%, escaped 0.11%, potential ledger 10.1%, negative heat -12.11%
+energy at end (share of impact 2.170E+020 J): heat 90.5%, kinetic 0.0%, elastic 3.0%, far field 9.5%, ejecta in flight 0.0%, escaped 0.11%, potential ledger 8.7%, negative heat -11.73%
+ledgers: exact (mass and energy drift 0); energy budget ratio max 1.001, final 0.913; energy split error (negative heat) max 12.1% of impact
+| sim time (s) | real time (s) | depth (m) | radius (km) | volume (km³) | grid KE / impact | energy ratio | energy split error | blocks | awake | ejecta in flight |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.0 | 0.0 | 0 | 0.00 | 0.0 | 99.6 % | 1.000 | 0.0 % | 0 | 64 | 0 |
+| 3.0 | 3.5 | 1528 | 2.75 | 16.7 | 11.0 % | 0.996 | 3.3 % | 210,799 | 169,819 | 216,756 |
+| 6.0 | 9.8 | 2105 | 3.25 | 29.9 | 8.3 % | 0.972 | 5.3 % | 259,715 | 220,565 | 431,170 |
+| 9.0 | 17.3 | 2273 | 3.75 | 37.7 | 6.3 % | 0.946 | 6.6 % | 279,476 | 234,165 | 535,682 |
+| 12.0 | 25.2 | 2276 | 4.00 | 41.8 | 4.9 % | 0.929 | 8.5 % | 296,801 | 249,793 | 581,370 |
+| 15.0 | 33.3 | 2245 | 4.25 | 44.9 | 3.7 % | 0.916 | 10.3 % | 316,128 | 268,070 | 603,229 |
+| 17.0 | 42.1 | 2210 | 4.25 | 45.2 | 3.0 % | 0.907 | 11.2 % | 328,931 | 281,985 | 610,859 |
+| 19.0 | 47.9 | 2207 | 4.25 | 45.4 | 2.4 % | 0.899 | 12.1 % | 341,335 | 300,354 | 618,527 |
+Saved cross-section to /mnt/66ce56a7-ded9-4732-8e62-e7fddd14c939/Programing/DamageSim3D/docs/planet-impact-fine.png
+
+| preset | finest block | REAL time (s) | sim time (s) | crater stable at (s) | steps | peak blocks | peak blocks by level | final blocks | ejecta launched / escaped | transient depth / radius / volume | final depth / radius / volume | ledger drift | energy ratio max / final | energy split error | peak memory |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| coarse | 1000 m | **3.5** | 20.0 | 20.0 | 318 | 61,783 | L0:32748 L1:140 L2:196 L3:196 L4:182 L5:266 L6:551 L7:1977 L8:4821 L9:20760 | 61,783 | 228,129 / 85 | 1.34 km / 3.00 km / 21.6 km³ | 0.97 km / 4.00 km / 22.7 km³ | 0 | 1.001 / 0.960 | 0.3 % | 0.20 GB |
+| medium | 500 m | **16.3** | 20.0 | 20.0 | 633 | 120,471 | L0:32748 L1:140 L2:140 L3:140 L4:140 L5:224 L6:428 L7:1111 L8:5538 L9:12391 L10:67664 | 120,471 | 303,003 / 23,204 | 2.24 km / 4.50 km / 54.0 km³ | 1.40 km / 5.00 km / 50.4 km³ | 0 | 1.001 / 0.932 | 0.5 % | 0.41 GB |
+| fine | 250 m | **52.0** | 19.0 | 19.0 | 955 | 341,335 | L0:32748 L1:140 L2:140 L3:140 L4:140 L5:224 L6:440 L7:931 L8:4201 L9:8586 L10:21250 L11:272632 | 341,335 | 630,386 / 11,859 | 2.21 km / 4.25 km / 45.4 km³ | 1.32 km / 5.25 km / 46.8 km³ | 0 | 1.001 / 0.913 | 12.1 % | 1.18 GB |
