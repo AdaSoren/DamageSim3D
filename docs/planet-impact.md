@@ -31,12 +31,52 @@ Pictures for the other presets: [coarse](planet-impact-coarse.png), [fine](plane
 - **All presets** one after another, then a table: `--planet --all`. Add `--history` for the crater over time.
 - **Picture:** `--planet-screenshot out.png [--preset X]` writes the two-panel cross-section (with `--all`, one file per
   preset, named `out-<preset>.png`).
+- **3D pictures:** `--planet-screenshot3d out.png [--preset X] [--width N]` writes `out-cutaway.png`, `out-settled.png`
+  and `out-earth.png` (see [3D view](#3d-view)).
 - **Determinism check:** `--planet --determinism [--steps 250]` runs the same short run at 1 and at 6 threads and compares
   hashes of the complete state.
 - **Options:** `--threads N` (capped at 6), `--angle 45` (degrees from horizontal), `--slope 12` (settle slope),
   `--simtime S`, `--print S`, and `--set Field=Value` for any `PlanetConfig` field (repeatable).
 - **Test:** the medium preset runs as an opt-in test with `DAMAGESIM_BENCH=1 /usr/bin/dotnet test -c Release`. It is
   skipped by default.
+
+## 3D view
+
+![Cut-away at the end of excavation](planet-3d-cutaway.png)
+
+![Cut-away after settling](planet-3d-settled.png)
+
+![Whole Earth with the impact site](planet-3d-earth.png)
+
+Made with
+
+    /usr/bin/dotnet run --project src/DamageSim3D.Viewer -c Release -- --planet --preset medium --planet-screenshot3d docs/planet-3d.png
+
+which runs the medium preset as usual (same results; rendering is outside the timed part) and writes three 1440 px PNGs:
+
+- `planet-3d-cutaway.png`: the crater region when the crater stopped growing (t = 20 s), a 30 × 30 km slab 13 km deep with
+  the quarter facing the camera removed, so you see the bowl and, on the two cut faces, ocean, sediment, crust and
+  mantle. The ~280,000 ejecta parcels still in flight are drawn as points (tan for rock, pale blue for water) at their
+  ballistic positions at that moment.
+- `planet-3d-settled.png`: the same view after the late landings and the settle. No parcels are left in flight.
+- `planet-3d-earth.png`: the whole Earth with one octant cut away to show the layers, and the impact site ringed. The
+  crater is far too small to see at this scale; the caption gives its size and how far 90 % of the landed ejecta went.
+
+How it renders: `PlanetRender3D` in the core library is a CPU ray caster (no display, no GPU; about 3 s at 6 threads).
+The viewer's SDL window is a 2D ImGui renderer and cannot draw this offscreen, so the pictures do not use it.
+Every 250 m column over the slab is walked down through the octree leaves, adding up its rock and water thickness.
+A block within 1 % of its resting masses counts exactly from the layered sphere; a disturbed block counts its volume
+fractions × its height. The result is a rock surface and a water surface, interpolated between columns, that hold the
+same volumes as the blocks. Rays step against those surfaces. Rock is lit by a sun with shadows, plus ambient light
+with ambient occlusion. Water absorbs light along the path (translucent, with a little surface reflection). Barely
+filled blocks (spray and dust still on the grid) show as haze. Rock colour comes from the block at the point: resting
+blocks use the layer at that radius, disturbed blocks their mix of materials. That is why a few disturbed blocks show
+as squares of blended colour on the cut faces.
+
+Limits of the picture: columns are filled from the bottom, so overhangs and airborne slabs of the grid are not drawn
+as such; their volume is added to their column. Parcel positions use uniform gravity from the launch point, which is
+accurate over the 20 s shown. Each point is jittered within half a finest block, because parcels leave from block
+corners and otherwise sit on the 500 m lattice.
 
 ## Model
 

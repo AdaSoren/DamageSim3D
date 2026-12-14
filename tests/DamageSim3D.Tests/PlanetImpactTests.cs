@@ -192,6 +192,27 @@ public class PlanetImpactTests(ITestOutputHelper output)
     // ------------------------------------------------------------------ pictures
 
     [Fact]
+    public void Render3D_CutawayAndEarth_WritePngs()
+    {
+        var sim = new PlanetImpactSim(Quick(1));
+        while (sim.Step()) { }
+        var o = new PlanetRender3D.Options { Width = 160, Height = 100, Threads = 2, Title = "TEST" };
+        var cut = PlanetRender3D.Cutaway(sim, o);
+        var earth = PlanetRender3D.Earth(sim, 160, 120, 2);
+        Assert.Equal(160 * 100 * 3, cut.Rgb.Length);
+        // Something besides background was drawn: more than a handful of distinct colours.
+        Assert.True(cut.Rgb.Chunk(3).Select(c => (c[0], c[1], c[2])).Distinct().Count() > 20);
+        Assert.True(earth.Rgb.Chunk(3).Select(c => (c[0], c[1], c[2])).Distinct().Count() > 20);
+        string path = Path.Combine(Path.GetTempPath(), $"planet3d-{Guid.NewGuid():N}.png");
+        try
+        {
+            PlanetImage.SavePng(path, cut);
+            Assert.True(new FileInfo(path).Length > 100);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void CrossSection_WritesAPng()
     {
         var sim = new PlanetImpactSim(Quick(1));

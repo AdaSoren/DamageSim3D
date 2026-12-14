@@ -15,7 +15,7 @@ if (args.Contains("--gasbench"))
     return rows.All(r => r.Conservation == "exact") ? 0 : 3;
 }
 
-if (args.Contains("--planet") || args.Contains("--planet-screenshot"))
+if (args.Contains("--planet") || args.Contains("--planet-screenshot") || args.Contains("--planet-screenshot3d"))
     return PlanetCli.Run(args);
 
 int maxFrames = -1;
@@ -165,6 +165,8 @@ internal static class Smoke
 ///   --planet --determinism [--steps N]   short medium run at 1 and 6 threads, compares state hashes
 ///   --set Field=Value                    override any PlanetConfig field (repeatable)
 ///   --planet-screenshot out.png [--preset X]   cross-section when the crater froze (top) and after the settle (bottom)
+///   --planet-screenshot3d out.png [--preset X] CPU ray-cast 3D views: out-cutaway.png (at the freeze), out-settled.png,
+///                                              out-earth.png (whole Earth, impact site marked) [--width N]
 /// </summary>
 internal static class PlanetCli
 {
@@ -203,14 +205,31 @@ internal static class PlanetCli
         }
 
         string? shot = Arg("--planet-screenshot");
+        string? shot3d = Arg("--planet-screenshot3d");
+        int width3d = Arg("--width") is { } wd ? int.Parse(wd) : 1440;
         var presets = args.Contains("--all") ? DamageSim3D.Core.Planet.PlanetConfig.PresetNames : [Arg("--preset") ?? "medium"];
         var results = new List<DamageSim3D.Core.Planet.PlanetRunResult>();
         foreach (var name in presets)
         {
             var cfg = Make(name);
-            DamageSim3D.Core.Planet.PlanetImage.Panel? frozen = null;
+            DamageSim3D.Core.Planet.PlanetImage.Panel? frozen = null, frozen3d = null;
+            string Name3d(string kind) => Path.ChangeExtension(shot3d!, null) + (presets.Length > 1 ? "-" + name : "") + "-" + kind + ".png";
+            DamageSim3D.Core.Planet.PlanetRender3D.Options Opt3d(string title) => new()
+            {
+                Width = width3d, Height = width3d * 2 / 3, Threads = cfg.EffectiveThreads, Title = title,
+            };
             var r = DamageSim3D.Core.Planet.PlanetBenchmark.Run(cfg, Console.WriteLine, every,
-                shot != null ? sim => frozen = DamageSim3D.Core.Planet.PlanetImage.CrossSection(sim) : null);
+                shot != null || shot3d != null ? sim =>
+                {
+                    if (shot != null) frozen = DamageSim3D.Core.Planet.PlanetImage.CrossSection(sim);
+                    if (shot3d != null)
+                    {
+                        var sw3 = System.Diagnostics.Stopwatch.StartNew();
+                        frozen3d = DamageSim3D.Core.Planet.PlanetRender3D.Cutaway(sim, Opt3d(
+                            $"END OF EXCAVATION, T = {sim.Time:F1} S ({cfg.Name.ToUpperInvariant()}): CRATER AND EJECTA CURTAIN, {sim.FlyingCount} PARCELS IN FLIGHT"));
+                        Console.WriteLine($"3D cut-away rendered in {sw3.Elapsed.TotalSeconds:F1} s");
+                    }
+                } : null);
             results.Add(r);
             if (args.Contains("--negheat"))
                 foreach (var line in r.Sim.NegativeHeatReport()) Console.WriteLine(line);
@@ -221,6 +240,16 @@ internal static class PlanetCli
                 string path = presets.Length > 1 ? Path.ChangeExtension(shot, null) + "-" + name + Path.GetExtension(shot) : shot;
                 DamageSim3D.Core.Planet.PlanetImage.SavePng(path, frozen, DamageSim3D.Core.Planet.PlanetImage.CrossSection(r.Sim));
                 Console.WriteLine($"Saved cross-section to {path}");
+            }
+            if (shot3d != null && frozen3d != null)
+            {
+                var sw3 = System.Diagnostics.Stopwatch.StartNew();
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("cutaway"), frozen3d);
+                var f = r.Sim.FinalCrater;
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("settled"), DamageSim3D.Core.Planet.PlanetRender3D.Cutaway(r.Sim, Opt3d(
+                    $"AFTER SETTLING ({cfg.Name.ToUpperInvariant()}): FINAL CRATER {f.DiameterKm:F0} KM ACROSS, {f.DepthM / 1000:F1} KM DEEP; ALL EJECTA LANDED")));
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("earth"), DamageSim3D.Core.Planet.PlanetRender3D.Earth(r.Sim, width3d, width3d * 3 / 4, cfg.EffectiveThreads));
+                Console.WriteLine($"Saved 3D views to {Name3d("cutaway")}, {Name3d("settled")}, {Name3d("earth")} ({sw3.Elapsed.TotalSeconds:F1} s)");
             }
             Console.WriteLine();
             GC.Collect();
