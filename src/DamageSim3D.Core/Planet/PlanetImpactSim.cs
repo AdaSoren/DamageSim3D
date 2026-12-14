@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace DamageSim3D.Core.Planet;
 
 /// <summary>Why a run stopped.</summary>
-public enum PlanetStopReason { None, CraterStable, SimTimeCap, WallClockCap, EnergyBudget, LedgerDrift, MemoryLimit, Unstable }
+public enum PlanetStopReason { None, CraterStable, SimTimeCap, WallClockCap, EnergyBudget, EnergySplit, LedgerDrift, MemoryLimit, Unstable }
 
 /// <summary>
 /// Whole-planet impact on nested octree blocks. The Earth starts as 409.6 km blocks; blocks split (down to 100 m) where
@@ -500,7 +500,7 @@ public sealed partial class PlanetImpactSim
 
 /// <summary>One sample of the crater-over-time record.</summary>
 public readonly record struct PlanetSample(double Time, long Steps, double WallS, double DepthM, double RadiusM, double VolumeKm3,
-    double KeFraction, double BudgetRatio, int Leaves, int Awake, int Flying, long Launched);
+    double KeFraction, double BudgetRatio, int Leaves, int Awake, int Flying, long Launched, double NegativeHeatFraction);
 
 /// <summary>Running statistics of a planet-impact run.</summary>
 public sealed class PlanetStats
@@ -510,6 +510,8 @@ public sealed class PlanetStats
     public int[] LeavesByLevel = new int[16], PeakByLevel = new int[16];
     public double KeGridJ;
     public double MaxBudgetRatio;
+    /// <summary>Largest "negative heat" seen at a crater sample, as a fraction of the impact energy (energy split error).</summary>
+    public double MaxNegativeHeatFraction;
     public long Launched, Landed, Escaped, LaunchSkippedCap;
     public double EscapedMassKg;
     public int Flying, PeakFlying;

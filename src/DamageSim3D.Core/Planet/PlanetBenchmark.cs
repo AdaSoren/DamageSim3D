@@ -69,12 +69,12 @@ public static class PlanetBenchmark
             yield return $"energy {label} (share of impact {E:E3} J): heat {e.HeatJ / E:P1}, kinetic {e.KineticJ / E:P1}, elastic {e.ElasticJ / E:P1}, far field {e.FarFieldJ / E:P1}, " +
                          $"ejecta in flight {e.ParcelJ / E:P1}, escaped {e.EscapedJ / E:P2}, potential ledger {e.PotentialLedgerJ / E:P1}, negative heat {e.NegativeHeatJ / E:P2}";
         }
-        yield return $"ledgers: {(r.Ledger.Length == 0 ? "exact (mass and energy drift 0)" : r.Ledger)}; energy budget ratio max {st.MaxBudgetRatio:F3}, final {s.EnergyBudgetRatio():F3}";
+        yield return $"ledgers: {(r.Ledger.Length == 0 ? "exact (mass and energy drift 0)" : r.Ledger)}; energy budget ratio max {st.MaxBudgetRatio:F3}, final {s.EnergyBudgetRatio():F3}; energy split error (negative heat) max {st.MaxNegativeHeatFraction:P1} of impact";
     }
 
     public const string TableHeader =
-        "| preset | finest block | REAL time (s) | sim time (s) | crater stable at (s) | steps | peak blocks | peak blocks by level | final blocks | ejecta launched / escaped | transient depth / radius / volume | final depth / radius / volume | ledger drift | energy ratio max / final | peak memory |\n" +
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|";
+        "| preset | finest block | REAL time (s) | sim time (s) | crater stable at (s) | steps | peak blocks | peak blocks by level | final blocks | ejecta launched / escaped | transient depth / radius / volume | final depth / radius / volume | ledger drift | energy ratio max / final | energy split error | peak memory |\n" +
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|";
 
     /// <summary>One markdown table row (see <see cref="TableHeader"/>).</summary>
     public static string TableRow(PlanetRunResult r)
@@ -85,14 +85,14 @@ public static class PlanetBenchmark
             $"| {r.Config.Name} | {r.Config.BlockSize(r.Config.MaxLevel):F0} m | **{r.TotalS:F1}** | {s.Time:F1} | {stable} | {s.Steps} | " +
             $"{st.PeakLeaves:N0} | {LevelList(st.PeakByLevel)} | {st.Leaves:N0} | {st.Launched:N0} / {st.Escaped:N0} | " +
             $"{t.DepthM / 1000:F2} km / {t.RadiusM / 1000:F2} km / {t.VolumeKm3:F1} km³ | {f.DepthM / 1000:F2} km / {f.RadiusM / 1000:F2} km / {f.VolumeKm3:F1} km³ | " +
-            $"{(r.Ledger.Length == 0 ? "0" : "DRIFT")} | {st.MaxBudgetRatio:F3} / {s.EnergyBudgetRatio():F3} | {r.PeakMemoryBytes / 1e9:F2} GB |");
+            $"{(r.Ledger.Length == 0 ? "0" : "DRIFT")} | {st.MaxBudgetRatio:F3} / {s.EnergyBudgetRatio():F3} | {st.MaxNegativeHeatFraction:P1} | {r.PeakMemoryBytes / 1e9:F2} GB |");
     }
 
     /// <summary>Crater over time as a markdown table (about every <paramref name="everyS"/> of simulated time, plus the last sample).</summary>
     public static IEnumerable<string> HistoryTable(PlanetImpactSim sim, double everyS = 2)
     {
-        yield return "| sim time (s) | real time (s) | depth (m) | radius (km) | volume (km³) | grid KE / impact | energy ratio | blocks | awake | ejecta in flight |";
-        yield return "|---|---|---|---|---|---|---|---|---|---|";
+        yield return "| sim time (s) | real time (s) | depth (m) | radius (km) | volume (km³) | grid KE / impact | energy ratio | energy split error | blocks | awake | ejecta in flight |";
+        yield return "|---|---|---|---|---|---|---|---|---|---|---|";
         double next = 0;
         for (int i = 0; i < sim.History.Count; i++)
         {
@@ -100,7 +100,7 @@ public static class PlanetBenchmark
             if (h.Time + 1e-9 < next && i != sim.History.Count - 1) continue;
             next = h.Time + everyS;
             yield return string.Create(CultureInfo.InvariantCulture,
-                $"| {h.Time:F1} | {h.WallS:F1} | {h.DepthM:F0} | {h.RadiusM / 1000:F2} | {h.VolumeKm3:F1} | {h.KeFraction:P1} | {h.BudgetRatio:F3} | {h.Leaves:N0} | {h.Awake:N0} | {h.Flying:N0} |");
+                $"| {h.Time:F1} | {h.WallS:F1} | {h.DepthM:F0} | {h.RadiusM / 1000:F2} | {h.VolumeKm3:F1} | {h.KeFraction:P1} | {h.BudgetRatio:F3} | {h.NegativeHeatFraction:P1} | {h.Leaves:N0} | {h.Awake:N0} | {h.Flying:N0} |");
         }
     }
 

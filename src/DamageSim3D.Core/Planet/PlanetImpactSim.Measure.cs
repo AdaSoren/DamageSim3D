@@ -189,3 +189,30 @@ public sealed partial class PlanetImpactSim
         return best;
     }
 }
+
+public sealed partial class PlanetImpactSim
+{
+    /// <summary>Diagnostics: the blocks with the most negative heat (energy below kinetic + elastic), worst first.</summary>
+    public IEnumerable<string> NegativeHeatReport(int top = 10)
+    {
+        var rows = new List<(double Eth, int N)>();
+        double total = 0;
+        for (int n = 0; n < _count; n++)
+        {
+            if (!IsLeaf(n) || !_zone[n]) continue;
+            var c = Derive(n);
+            if (c.Eth < 0) { rows.Add((c.Eth, n)); total += c.Eth; }
+        }
+        rows.Sort((a, b) => a.Eth.CompareTo(b.Eth));
+        yield return $"negative heat: {rows.Count} blocks, total {total:E2} J ({total / ImpactEnergyJ:P2} of impact)";
+        foreach (var (eth, n) in rows.Take(top))
+        {
+            var c = Derive(n);
+            Centre(n, out double x, out double y, out double z);
+            double alt = Math.Sqrt(x * x + y * y + z * z) - Planet.R;
+            string comp = string.Join(" ", Enumerable.Range(0, M).Where(k => _mass[n * M + k] > 0).Select(k => $"{PlanetMaterials.Name(k)}:{(double)_mass[n * M + k] / Math.Max(1, TotalMass(n)):P0}"));
+            yield return $"  {(_awake[n] ? "awake" : "ASLEEP")} L{_level[n]} alt {alt:F0} m off-axis {Math.Sqrt(x * x + y * y):F0} m: Eth {eth:E2} J, El-ElRest {c.El - _elRest[n]:E2}, KE {c.Ke:E2}, u {_u[n] * PlanetUnits.JPerEnergyUnit:E2}, " +
+                         $"phi {c.Phi:F3} fill {c.Fill:F3} P {c.P:E2} Pr {c.Pr:E2} rest/mass {(double)TotalRest(n) / Math.Max(1, TotalMass(n)):F3} [{comp}]";
+        }
+    }
+}

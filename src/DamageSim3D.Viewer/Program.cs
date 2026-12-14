@@ -163,6 +163,7 @@ internal static class Smoke
 ///   --planet [--preset coarse|medium|fine] [--threads N] [--angle deg] [--slope deg] [--lag N] [--print s] [--history]
 ///   --planet --all                       every preset, one after another, then a markdown table
 ///   --planet --determinism [--steps N]   short medium run at 1 and 6 threads, compares state hashes
+///   --set Field=Value                    override any PlanetConfig field (repeatable)
 ///   --planet-screenshot out.png [--preset X]   cross-section when the crater froze (top) and after the settle (bottom)
 /// </summary>
 internal static class PlanetCli
@@ -179,6 +180,14 @@ internal static class PlanetCli
             if (Arg("--lag") is { } lg) c.TopologyLag = int.Parse(lg);
             if (Arg("--slope") is { } sl) c.SettleSlopeDeg = Num(sl);
             if (Arg("--angle") is { } an) { c.ImpactAngleDeg = Num(an); c.Name += $"@{an}°"; }
+            for (int i = 0; i + 1 < args.Length; i++)
+            {
+                if (args[i] != "--set") continue;
+                var kv = args[i + 1].Split('=', 2);
+                var f = typeof(DamageSim3D.Core.Planet.PlanetConfig).GetField(kv[0]) ?? throw new ArgumentException($"no PlanetConfig field '{kv[0]}'");
+                f.SetValue(c, Convert.ChangeType(kv[1], f.FieldType, System.Globalization.CultureInfo.InvariantCulture));
+                Console.WriteLine($"set {kv[0]} = {kv[1]}");
+            }
             return c;
         }
         double every = Arg("--print") is { } pe ? Num(pe) : 5;
@@ -203,12 +212,15 @@ internal static class PlanetCli
             var r = DamageSim3D.Core.Planet.PlanetBenchmark.Run(cfg, Console.WriteLine, every,
                 shot != null ? sim => frozen = DamageSim3D.Core.Planet.PlanetImage.CrossSection(sim) : null);
             results.Add(r);
+            if (args.Contains("--negheat"))
+                foreach (var line in r.Sim.NegativeHeatReport()) Console.WriteLine(line);
             if (args.Contains("--history"))
                 foreach (var line in DamageSim3D.Core.Planet.PlanetBenchmark.HistoryTable(r.Sim)) Console.WriteLine(line);
             if (shot != null && frozen != null)
             {
-                DamageSim3D.Core.Planet.PlanetImage.SavePng(shot, frozen, DamageSim3D.Core.Planet.PlanetImage.CrossSection(r.Sim));
-                Console.WriteLine($"Saved cross-section to {shot}");
+                string path = presets.Length > 1 ? Path.ChangeExtension(shot, null) + "-" + name + Path.GetExtension(shot) : shot;
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(path, frozen, DamageSim3D.Core.Planet.PlanetImage.CrossSection(r.Sim));
+                Console.WriteLine($"Saved cross-section to {path}");
             }
             Console.WriteLine();
             GC.Collect();

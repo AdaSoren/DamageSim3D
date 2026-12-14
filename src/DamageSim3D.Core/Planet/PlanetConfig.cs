@@ -81,6 +81,11 @@ public sealed class PlanetConfig
     // ---- safety
     /// <summary>Stop if the non-potential energy (everything but the gravity ledger) exceeds this multiple of the impact energy.</summary>
     public double EnergyBudgetLimit = 2.0;
+    /// <summary>
+    /// Stop if blocks hold more than this fraction of the impact energy as "negative heat" (kinetic + elastic above their
+    /// energy). The total stays exact either way; this catches a broken split, which the budget ratio cannot see.
+    /// </summary>
+    public double EnergySplitLimit = 0.5;
 
     // ---- activity thresholds (split when above; merge when below a third of these)
     public double SplitSpeedFinest = 1_000, SplitPressureFinest = 1e9;
@@ -91,8 +96,10 @@ public sealed class PlanetConfig
     public double MergeFactor = 1.0 / 3.0;
     /// <summary>An awake block falls asleep when slower than this (m/s) ...</summary>
     public double SleepSpeed = 0.02;
-    /// <summary>... and its pressure changed by less than this since the last regrid (Pa).</summary>
+    /// <summary>... and its pressure changed by less than this since the last regrid (Pa) ...</summary>
     public double SleepPressureChange = 2e4;
+    /// <summary>... and its pressure is within this of its resting pressure (Pa): a still but compressed block must not sleep.</summary>
+    public double SleepOverpressure = 5e6;
 
     // ---- material strength (solid-dominated blocks)
     /// <summary>Cohesion (Pa) of damaged rock.</summary>
@@ -103,6 +110,8 @@ public sealed class PlanetConfig
     public double FluidSpeed = 30;
     /// <summary>Upper bound on block speed (m/s); faster momentum is turned into heat.</summary>
     public double MaxSpeed = 40_000;
+    /// <summary>Kinetic-energy clamp (no block motion beyond its energy). Off only for experiments.</summary>
+    public bool EnergyClamp = true;
 
     // ---- ejecta
     /// <summary>Low-density or above-sea-level blocks moving outward faster than this (m/s) become ballistic parcels.</summary>

@@ -43,7 +43,8 @@ public sealed partial class PlanetImpactSim
                 if (!IsLeaf(n) || !_awake[n]) continue;
                 var c = Derive(n);
                 double sp = Math.Sqrt(c.Vx * c.Vx + c.Vy * c.Vy + c.Vz * c.Vz);
-                _flag[n] = sp < cfg.SleepSpeed && Math.Abs(c.P - _lastP[n]) < cfg.SleepPressureChange;
+                _flag[n] = sp < cfg.SleepSpeed && Math.Abs(c.P - _lastP[n]) < cfg.SleepPressureChange
+                           && Math.Abs(c.Pp) < cfg.SleepOverpressure;
                 _newP[n] = c.P;
             }
         });

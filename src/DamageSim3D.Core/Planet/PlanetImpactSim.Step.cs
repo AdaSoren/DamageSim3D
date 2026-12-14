@@ -390,7 +390,9 @@ public sealed partial class PlanetImpactSim
                     if (a.Solid >= 0.5 && b.Solid >= 0.5 && !a.Sky && !b.Sky
                         && Math.Abs(ua) < cfg.FluidSpeed && Math.Abs(ub) < cfg.FluidSpeed)
                     {
-                        double peff = Math.Max(0, 0.5 * (pa + pb) - 0.5 * (a.Pw + b.Pw));
+                        // Coulomb friction on the lithostatic load (resting pressure less pore water), not on the
+                        // shock overpressure: otherwise a compressed zone "holds itself up" and jams.
+                        double peff = Math.Max(0, 0.5 * (a.Pr + b.Pr) - 0.5 * (a.Pw + b.Pw));
                         double y2 = 2 * (cfg.Cohesion + cfg.Friction * peff);
                         dp = dp > y2 ? dp - y2 : dp < -y2 ? dp + y2 : 0;
                     }
@@ -556,7 +558,7 @@ public sealed partial class PlanetImpactSim
                     // Rock strength: Coulomb-style stop of slow, solid-dominated blocks (kinetic energy → heat).
                     if (!c.Sky && c.Solid >= 0.5 && speed > 0 && speed < cfg.FluidSpeed && c.Rho > 0)
                     {
-                        double y2 = cfg.Cohesion + cfg.Friction * Math.Max(0, c.P - c.Pw);
+                        double y2 = cfg.Cohesion + cfg.Friction * Math.Max(0, c.Pr - c.Pw);
                         double dv = y2 / (c.Rho * h) * dt;
                         double ns = Math.Max(0, speed - dv);
                         double f = ns / speed;
@@ -571,7 +573,7 @@ public sealed partial class PlanetImpactSim
                         speed = cfg.MaxSpeed;
                         caps[ci]++;
                     }
-                    // Energy clamp: kinetic energy may never exceed the block energy left after its elastic energy.
+                    // Energy clamp.
                     double ke = 0.5 * mkg * speed * speed;
                     var mix = Mix(_mass.AsSpan(n * M, M));
                     double v = h * h * h, dvn = 0;
@@ -581,8 +583,11 @@ public sealed partial class PlanetImpactSim
                         if (d != 0) dvn += d * PlanetUnits.KgPerMassUnit / PlanetMaterials.Props[k].Density;
                     }
                     double el = ElasticEnergy(CompressionPhi(dvn, _void[n], v), _prC[n], mix, v);
-                    double avail = _u[n] * PlanetUnits.JPerEnergyUnit - (el - _elRest[n]);
-                    if (ke > avail)
+                    // Mechanical energy (kinetic + elastic) may exceed the block energy only by the shortfall the block
+                    // already had at the start of the step: motion can never deepen a shortfall (no energy is made), but a
+                    // block compressed beyond what it paid for can still re-expand, turning elastic into kinetic energy.
+                    double avail = _u[n] * PlanetUnits.JPerEnergyUnit - (el - _elRest[n]) + Math.Max(0, -c.Eth);
+                    if (cfg.EnergyClamp && ke > avail)
                     {
                         double f = avail > 0 ? Math.Sqrt(avail / ke) : 0;
                         _px[n] *= f; _py[n] *= f; _pz[n] *= f;
@@ -657,6 +662,14 @@ public sealed partial class PlanetImpactSim
         {
             _nextSample += cfg.CraterSampleSeconds;
             Sample(ke);
+            double neg = History[^1].NegativeHeatFraction;
+            Stats.MaxNegativeHeatFraction = Math.Max(Stats.MaxNegativeHeatFraction, neg);
+            if (neg > cfg.EnergySplitLimit)
+            {
+                Stop(PlanetStopReason.EnergySplit,
+                    $"ENERGY SPLIT BROKEN: blocks hold {neg:P0} of the impact energy as negative heat (elastic + kinetic above their energy; limit {cfg.EnergySplitLimit:P0}) at t = {Time:F1} s");
+                return;
+            }
             if (CraterStable(out string why))
             {
                 StableTime = Time;
@@ -671,8 +684,9 @@ public sealed partial class PlanetImpactSim
     private void Sample(double ke)
     {
         var c = MeasureCrater();
+        double neg = ImpactEnergyJ > 0 ? -MeasureEnergy().NegativeHeatJ / ImpactEnergyJ : 0;
         History.Add(new PlanetSample(Time, Steps, WallSeconds, c.DepthM, c.RadiusM, c.VolumeKm3, ke / ImpactEnergyJ, EnergyBudgetRatio(),
-            Stats.Leaves, Stats.Awake, _flying.Count, Stats.Launched));
+            Stats.Leaves, Stats.Awake, _flying.Count, Stats.Launched, neg));
     }
 
     /// <summary>
