@@ -37,6 +37,9 @@ public static class HypervelocityMaterials
         _ => new("Unknown", 7850f, 4.57f, 1.49f, 500f, 200f, 5.05f, 200f, 280f),
     };
 
+    /// <summary>Target properties of any material spec (the original row for a built-in preset, derived otherwise).</summary>
+    public static HypervelocityMaterial Of(MaterialSpec m) => m.Derived.Hypervelocity;
+
     /// <summary>Projectile properties. Densities match <see cref="ProjectileSpec.DensityKgM3"/>.</summary>
     public static HypervelocityMaterial Of(ProjectileMaterial m) => m switch
     {
@@ -163,14 +166,18 @@ public static class HypervelocityModel
     /// Breakup of <paramref name="p"/> perforating a plate at speed <paramref name="v"/> (m/s, along the path) with impact
     /// cosine <paramref name="cosAngle"/>; <paramref name="residualSpeedMs"/> is the classic residual speed of the round.
     /// </summary>
-    public static BreakupResult Breakup(ProjectileSpec p, float v, float cosAngle, ArmourMaterial plateMaterial, float plateThicknessMm, float residualSpeedMs)
+    public static BreakupResult Breakup(ProjectileSpec p, float v, float cosAngle, ArmourMaterial plateMaterial, float plateThicknessMm, float residualSpeedMs) =>
+        Breakup(p, v, cosAngle, HypervelocityMaterials.Of(plateMaterial), plateThicknessMm, residualSpeedMs);
+
+    /// <summary><see cref="Breakup(ProjectileSpec, float, float, ArmourMaterial, float, float)"/> for any plate material (e.g. <see cref="MaterialSpec.Derived"/>).</summary>
+    public static BreakupResult Breakup(ProjectileSpec p, float v, float cosAngle, in HypervelocityMaterial plateMaterial, float plateThicknessMm, float residualSpeedMs)
     {
         float cos = MathF.Max(cosAngle, 0.1f);
         float vn = v * cos;
         float w = BlendWeight(vn);
         if (w <= 0f) return default;
         var pm = HypervelocityMaterials.Of(p.Material);
-        var tm = HypervelocityMaterials.Of(plateMaterial);
+        var tm = plateMaterial;
         float d = p.CalibreMm, len = MathF.Max(p.LengthMm, 1e-3f);
         float tLos = plateThicknessMm / cos;
 
@@ -217,9 +224,13 @@ public static class HypervelocityModel
     }
 
     /// <summary>Energy (J) a debris cloud must deliver (normal component) to tear a plate: K·σ_y·t²·R.</summary>
-    public static float RuptureEnergyJ(ArmourMaterial plateMaterial, float thicknessMm, float loadRadiusM)
+    public static float RuptureEnergyJ(ArmourMaterial plateMaterial, float thicknessMm, float loadRadiusM) =>
+        RuptureEnergyJ(HypervelocityMaterials.Of(plateMaterial), thicknessMm, loadRadiusM);
+
+    /// <summary><see cref="RuptureEnergyJ(ArmourMaterial, float, float)"/> for any plate material.</summary>
+    public static float RuptureEnergyJ(in HypervelocityMaterial plateMaterial, float thicknessMm, float loadRadiusM)
     {
-        var tm = HypervelocityMaterials.Of(plateMaterial);
+        var tm = plateMaterial;
         float t = thicknessMm / 1000f;
         return RuptureEnergyFactor * tm.YieldMPa * 1e6f * t * t * loadRadiusM;
     }
@@ -227,4 +238,8 @@ public static class HypervelocityModel
     /// <summary>Largest plate thickness (mm, normal) a single compact fragment perforates: k·P∞.</summary>
     public static float FragmentPerforationLimitMm(float fragmentDiameterMm, float fragmentDensityKgM3, ArmourMaterial plateMaterial, float normalSpeedMs) =>
         PerforationFactor * CraterDepthMm(fragmentDiameterMm, fragmentDensityKgM3, HypervelocityMaterials.Of(plateMaterial), normalSpeedMs);
+
+    /// <summary><see cref="FragmentPerforationLimitMm(float, float, ArmourMaterial, float)"/> for any plate material.</summary>
+    public static float FragmentPerforationLimitMm(float fragmentDiameterMm, float fragmentDensityKgM3, in HypervelocityMaterial plateMaterial, float normalSpeedMs) =>
+        PerforationFactor * CraterDepthMm(fragmentDiameterMm, fragmentDensityKgM3, plateMaterial, normalSpeedMs);
 }

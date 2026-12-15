@@ -92,6 +92,8 @@ public static class ShipLayout3DBuilder
 
         var plates = new List<Plate>();
         var indices = new List<(int, int, int)>();
+        // Inner layers of layered zones: built after the bulkheads so the plate indices of unlayered ships do not change.
+        var innerLayers = new List<(Vector3 A, Vector3 B, Vector3 C, Vector3 N, ArmourZone Zone, string Name, IReadOnlyList<ArmourLayer> Layers)>();
         foreach (var (a, b, c, face) in tris)
         {
             var va = verts[a]; var vb = verts[b]; var vc = verts[c];
@@ -105,8 +107,22 @@ public static class ShipLayout3DBuilder
                 : ArmourZone.Broadside;
             var arm = spec.Armour[zone];
             indices.Add((a, b, c));
-            plates.Add(new Plate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, arm.Material, arm.ThicknessMm,
-                $"{zone} {face}"));
+            if (arm.IsLayered)
+            {
+                // The outer layer is the hull skin; the layers behind it are added below.
+                var outer = arm.Layers![0];
+                plates.Add(MakePlate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, outer.Material, outer.ThicknessMm, $"{zone} {face} (layer 0)")
+                    with { SpacedOuterLayer = true });
+                innerLayers.Add((va, vb, vc, n, zone, $"{zone} {face}", arm.Layers));
+            }
+            else
+            {
+                var p = new Plate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, arm.Material, arm.ThicknessMm, $"{zone} {face}");
+                var custom = arm.Layers is { Count: 1 } one ? one[0].Material : arm.Spec;
+                if (custom != null) p = MakePlate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, custom,
+                    arm.Layers is { Count: 1 } l1 ? l1[0].ThicknessMm : arm.ThicknessMm, $"{zone} {face}");
+                plates.Add(p);
+            }
         }
 
         // ---- Bulkheads (transverse, fan-triangulated rings slightly inset from the hull) ----
@@ -121,8 +137,23 @@ public static class ShipLayout3DBuilder
             for (int i = 0; i < P; i++)
             {
                 var a = centre; var b = ring[i]; var c = ring[(i + 1) % P];
-                plates.Add(new Plate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Bulkhead, ArmourZone.Broadside,
-                    spec.BulkheadMaterial, spec.BulkheadMm, bulkheadNames[k]));
+                plates.Add(spec.BulkheadSpec is { } bs
+                    ? MakePlate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Bulkhead, ArmourZone.Broadside, bs, spec.BulkheadMm, bulkheadNames[k])
+                    : new Plate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Bulkhead, ArmourZone.Broadside,
+                        spec.BulkheadMaterial, spec.BulkheadMm, bulkheadNames[k]));
+            }
+        }
+
+        // ---- Inner layers of layered zones: copies of the hull triangle moved inward (along -n) by the layers in front and the gaps ----
+        foreach (var (va, vb, vc, n, zone, name, layers) in innerLayers)
+        {
+            float depth = 0f;
+            for (int i = 1; i < layers.Count; i++)
+            {
+                depth += layers[i - 1].ThicknessMm / 1000f + MathF.Max(layers[i].GapBeforeM, 0f);
+                var off = -n * depth;
+                plates.Add(MakePlate(plates.Count, va + off, vb + off, vc + off, n, PlateKind.Hull, zone, layers[i].Material, layers[i].ThicknessMm,
+                    $"{name} (layer {i})") with { LayerIndex = i, SpacedOuterLayer = i < layers.Count - 1 });
             }
         }
 
@@ -131,6 +162,16 @@ public static class ShipLayout3DBuilder
 
         return new ShipModel(spec, plates, modules, bulkheadStations.Select(X).ToArray(), verts, indices);
     }
+
+    /// <summary>
+    /// A plate of <paramref name="material"/>: a built-in preset instance gives the plain enum plate; any other spec is kept as
+    /// <see cref="Plate.CustomMaterial"/> with its nearest preset as the display enum.
+    /// </summary>
+    public static Plate MakePlate(int index, Vector3 a, Vector3 b, Vector3 c, Vector3 normal, PlateKind kind, ArmourZone zone,
+        MaterialSpec material, float thicknessMm, string name) =>
+        material.BuiltInPreset is { } preset
+            ? new Plate(index, a, b, c, normal, kind, zone, preset, thicknessMm, name)
+            : new Plate(index, a, b, c, normal, kind, zone, material.NearestPreset, thicknessMm, name) { CustomMaterial = material };
 
     /// <summary>Area of the unit octagon profile (half-beam = half-height = 1).</summary>
     public const float UnitProfileArea = 3.52f;

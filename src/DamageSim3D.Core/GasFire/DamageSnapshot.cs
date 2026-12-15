@@ -46,9 +46,11 @@ public static class DamageSnapshot
     private const int MaxBodyBytes = 64 << 20;
 
     /// <summary>
-    /// Fingerprint of the built ship model: spec name and dimensions, every plate (corners, kind, zone, material, thickness),
-    /// every module (id, category, mass, HP, box, compartment), bulkhead stations and hull vertices. A snapshot only loads
-    /// into a model with the same fingerprint.
+    /// Fingerprint of the built ship model: spec name and dimensions, every plate (corners, kind, zone, material, thickness,
+    /// and a caller-supplied material's every field and the armour layer when there are any), every module (id, category, mass,
+    /// HP, box, compartment, and caller-supplied structure and contents materials when given), bulkhead stations and hull
+    /// vertices. A snapshot only loads into a model with the same fingerprint. Ships built only from built-in presets hash
+    /// exactly as before caller-supplied materials existed.
     /// </summary>
     public static ulong ModelFingerprint(ShipModel ship)
     {
@@ -59,11 +61,16 @@ public static class DamageSnapshot
         foreach (var p in ship.Plates)
         {
             h.Add(p.A); h.Add(p.B); h.Add(p.C); h.Add((int)p.Kind); h.Add((int)p.Zone); h.Add((int)p.Material); h.Add(p.ThicknessMm);
+            // Caller-supplied material data and layering only when present, so preset-only ships keep their fingerprint.
+            if (p.CustomMaterial != null) { h.Add("mat"); h.Add(unchecked((long)p.CustomMaterial.ContentHash())); }
+            if (p.LayerIndex != 0 || p.SpacedOuterLayer) { h.Add("layer"); h.Add(p.LayerIndex); h.Add(p.SpacedOuterLayer ? 1 : 0); }
         }
         h.Add(ship.Modules.Count);
         foreach (var m in ship.Modules)
         {
             h.Add(m.Id); h.Add((int)m.Category); h.Add(m.Spec.MassKg); h.Add(m.MaxHp); h.Add(m.Box.Min); h.Add(m.Box.Max); h.Add((int)m.Compartment);
+            if (m.Spec.Material != null) { h.Add("mat"); h.Add(unchecked((long)m.Spec.Material.ContentHash())); }
+            if (m.Spec.Contents != null) { h.Add("contents"); h.Add(unchecked((long)m.Spec.Contents.ContentHash())); }
         }
         h.Add(ship.BulkheadStations.Count);
         foreach (float x in ship.BulkheadStations) h.Add(x);

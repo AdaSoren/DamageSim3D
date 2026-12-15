@@ -2,8 +2,19 @@ using System.Numerics;
 
 namespace DamageSim3D.Core.Model;
 
-/// <summary>One flat square plate of a test stack: material, thickness and depth behind the front face (m).</summary>
-public readonly record struct TargetPlate(ArmourMaterial Material, float ThicknessMm, float DepthM);
+/// <summary>
+/// One flat square plate of a test stack: material, thickness and depth behind the front face (m). <see cref="Spec"/> holds a
+/// caller-supplied material (build with <see cref="Of"/>); then <see cref="Material"/> is only its nearest preset.
+/// </summary>
+public readonly record struct TargetPlate(ArmourMaterial Material, float ThicknessMm, float DepthM)
+{
+    /// <summary>Caller-supplied material (null: the built-in <see cref="Material"/>).</summary>
+    public MaterialSpec? Spec { get; init; }
+
+    /// <summary>A plate of <paramref name="spec"/> (a built-in preset instance gives exactly the enum form).</summary>
+    public static TargetPlate Of(MaterialSpec spec, float thicknessMm, float depthM) =>
+        spec.BuiltInPreset is { } p ? new TargetPlate(p, thicknessMm, depthM) : new TargetPlate(spec.NearestPreset, thicknessMm, depthM) { Spec = spec };
+}
 
 /// <summary>
 /// Test targets made of parallel square plates (no modules), for shield studies such as Whipple bumpers. Plates face +X
@@ -30,6 +41,12 @@ public static class PlateTargets
             idx.Add((v0, v0 + 1, v0 + 2));
             idx.Add((v0, v0 + 2, v0 + 3));
             string name = $"Plate {i}";
+            if (tp.Spec is { } custom)
+            {
+                plates.Add(ShipLayout3DBuilder.MakePlate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, custom, tp.ThicknessMm, name));
+                plates.Add(ShipLayout3DBuilder.MakePlate(plates.Count, a, c, d, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, custom, tp.ThicknessMm, name));
+                continue;
+            }
             plates.Add(new Plate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, tp.Material, tp.ThicknessMm, name));
             plates.Add(new Plate(plates.Count, a, c, d, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, tp.Material, tp.ThicknessMm, name));
         }
@@ -44,6 +61,29 @@ public static class PlateTargets
     public static ShipModel Whipple(float bumperMm, float gapM, float rearWallMm, ArmourMaterial material = ArmourMaterial.Aluminium,
         float halfSizeM = 1f) =>
         Stack(new[] { new TargetPlate(material, bumperMm, 0f), new TargetPlate(material, rearWallMm, gapM) }, halfSizeM);
+
+    /// <summary><see cref="Whipple(float, float, float, ArmourMaterial, float)"/> with caller-supplied bumper and rear-wall materials.</summary>
+    public static ShipModel Whipple(MaterialSpec bumper, float bumperMm, float gapM, MaterialSpec rearWall, float rearWallMm, float halfSizeM = 1f) =>
+        Stack(new[] { TargetPlate.Of(bumper, bumperMm, 0f), TargetPlate.Of(rearWall, rearWallMm, gapM) }, halfSizeM);
+
+    /// <summary>
+    /// The plate positions of a layered zone, outermost first: layer 0 at depth 0, layer i at the depth of layer i − 1 plus its
+    /// thickness plus the gap before layer i (the same rule <see cref="ShipLayout3DBuilder"/> uses for a layered hull zone).
+    /// </summary>
+    public static IReadOnlyList<TargetPlate> LayerStack(IReadOnlyList<ArmourLayer> layers)
+    {
+        var list = new List<TargetPlate>(layers.Count);
+        float depth = 0f;
+        for (int i = 0; i < layers.Count; i++)
+        {
+            if (i > 0) depth += layers[i - 1].ThicknessMm / 1000f + MathF.Max(layers[i].GapBeforeM, 0f);
+            list.Add(TargetPlate.Of(layers[i].Material, layers[i].ThicknessMm, depth));
+        }
+        return list;
+    }
+
+    /// <summary>A plate-stack target of a layered zone (see <see cref="LayerStack"/>).</summary>
+    public static ShipModel Layered(IReadOnlyList<ArmourLayer> layers, float halfSizeM = 1f) => Stack(LayerStack(layers), halfSizeM);
 
     /// <summary>Index (0-based, in stack order) of the stack plate a solver plate index belongs to.</summary>
     public static int StackIndexOf(int plateIndex) => plateIndex / 2;

@@ -40,6 +40,11 @@ public enum EventKind : byte
     /// it formed at, VelocityBefore / VelocityAfter = mean / max debris speed. Full data in <see cref="HitReplay3D.DebrisClouds"/>.
     /// </summary>
     DebrisCloud,
+    /// <summary>
+    /// A hard, brittle plate of a caller-supplied material (ceramic and the like) cracked under a kinetic hit; it is worth less
+    /// on later hits. Penetrated = whether the round got through.
+    /// </summary>
+    PlateFractured,
 }
 
 public enum ShotVerdict : byte

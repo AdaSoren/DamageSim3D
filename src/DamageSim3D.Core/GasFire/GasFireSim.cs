@@ -63,6 +63,9 @@ public sealed partial class GasFireSim
     private readonly List<GasFireEvent> _events = new();
     private readonly List<int> _touched = new();
     private readonly double[] _fireDamage;
+    // Per module: fire / hot-gas damage multiplier and hot-gas threshold (1 and the config value unless a module material is given).
+    private readonly double[] _fireVulnerability;
+    private readonly double[] _hotGasThreshold;
     private readonly bool[] _moduleBurning;
     private readonly bool[] _moduleOpened;
     private readonly float _h;
@@ -78,7 +81,8 @@ public sealed partial class GasFireSim
     public GasFireSim(ShipModel ship, GasFireConfig? config = null)
     {
         Ship = ship;
-        Config = config ?? new GasFireConfig();
+        Config = ShipFuel.Apply(ship, config ?? new GasFireConfig());
+        (_fireVulnerability, _hotGasThreshold) = ShipFuel.ModuleFireData(ship, Config);
         _h = Config.CellSize;
         _h3 = (double)_h * _h * _h;
         _coolFactor = Math.Exp(-Config.Dt / Config.CoolingTimeConstant);
@@ -1396,14 +1400,14 @@ public sealed partial class GasFireSim
                     double gkg = GasUnits.ToKg(c.O2 + c.Inert);
                     c.T = Math.Min(cfg.FlameTemperatureCap, c.T + fkg * cfg.FuelHeatOfCombustion * cfg.HeatRetainedFraction / (gkg * GasUnits.Cv));
                     c.BurnRate = (float)(fkg / dt);
-                    if (mod >= 0) { _fireDamage[mod] += fkg * cfg.FireDamagePerKgFuel; _moduleBurning[mod] = true; }
+                    if (mod >= 0) { _fireDamage[mod] += fkg * cfg.FireDamagePerKgFuel * _fireVulnerability[mod]; _moduleBurning[mod] = true; }
                     burning++;
                     firePos = c.Center;
                 }
             }
             c.T = tAmb + (c.T - tAmb) * _coolFactor;
-            if (mod >= 0 && c.T > cfg.HotGasDamageThreshold)
-                _fireDamage[mod] += cfg.HotGasDamageRate * (c.T - cfg.HotGasDamageThreshold) / 1000.0 * dt;
+            if (mod >= 0 && c.T > _hotGasThreshold[mod])
+                _fireDamage[mod] += cfg.HotGasDamageRate * (c.T - _hotGasThreshold[mod]) / 1000.0 * dt * _fireVulnerability[mod];
         }
         Stats.Starved += starved; Stats.BlownOut += blown; Stats.BurnedOut += burnedOut;
         p.ExtinguishStarved += starved; p.ExtinguishBlown += blown; p.ExtinguishBurnedOut += burnedOut;

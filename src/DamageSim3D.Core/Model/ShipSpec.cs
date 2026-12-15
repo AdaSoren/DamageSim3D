@@ -52,8 +52,48 @@ public static class Materials
     };
 }
 
-/// <summary>Armour of one hull zone.</summary>
-public readonly record struct ZoneArmour(ArmourMaterial Material, float ThicknessMm);
+/// <summary>
+/// One layer of a layered armour zone, outermost first: its material, thickness, and the empty gap (m) between the back of the
+/// layer in front of it and this layer's front face. The first layer's gap is ignored (it sits on the hull surface).
+/// </summary>
+public sealed record ArmourLayer(MaterialSpec Material, float ThicknessMm, float GapBeforeM = 0f);
+
+/// <summary>
+/// Armour of one hull zone: a single plate of a built-in <see cref="Material"/> (the original form), a single plate of a
+/// caller-supplied <see cref="Spec"/>, or a stack of <see cref="Layers"/> (bumper, gap, main belt...). Build the last two with
+/// <see cref="Of"/> and <see cref="Layered"/>, which also fill <see cref="Material"/> (nearest preset, display only) and
+/// <see cref="ThicknessMm"/> (total metal).
+/// </summary>
+public readonly record struct ZoneArmour(ArmourMaterial Material, float ThicknessMm)
+{
+    /// <summary>Caller-supplied material of a single-plate zone (null: the built-in <see cref="Material"/>).</summary>
+    public MaterialSpec? Spec { get; init; }
+
+    /// <summary>Layers of a layered zone, outermost first (null or empty: a single plate).</summary>
+    public IReadOnlyList<ArmourLayer>? Layers { get; init; }
+
+    /// <summary>True when the zone has two or more layers.</summary>
+    public bool IsLayered => Layers is { Count: > 1 };
+
+    /// <summary>The zone as layers: its <see cref="Layers"/>, or one layer of its single plate.</summary>
+    public IReadOnlyList<ArmourLayer> EffectiveLayers =>
+        Layers is { Count: > 0 } l ? l : new[] { new ArmourLayer(MaterialSpec, ThicknessMm) };
+
+    /// <summary>Material of the outer (or only) plate as a spec.</summary>
+    public MaterialSpec MaterialSpec => Layers is { Count: > 0 } l ? l[0].Material : Spec ?? MaterialSpec.FromPreset(Material);
+
+    /// <summary>A single plate of <paramref name="spec"/> (a built-in preset instance gives exactly the enum form).</summary>
+    public static ZoneArmour Of(MaterialSpec spec, float thicknessMm) =>
+        spec.BuiltInPreset is { } p ? new ZoneArmour(p, thicknessMm) : new ZoneArmour(spec.NearestPreset, thicknessMm) { Spec = spec };
+
+    /// <summary>A layered zone, outermost layer first. One layer is the same as <see cref="Of"/>.</summary>
+    public static ZoneArmour Layered(params ArmourLayer[] layers)
+    {
+        if (layers == null || layers.Length == 0) throw new ArgumentException("At least one layer is needed.", nameof(layers));
+        if (layers.Length == 1) return Of(layers[0].Material, layers[0].ThicknessMm);
+        return new ZoneArmour(layers[0].Material.NearestPreset, layers.Sum(l => l.ThicknessMm)) { Layers = layers.ToArray() };
+    }
+}
 
 public sealed record ArmourSpec(ZoneArmour Bow, ZoneArmour Broadside, ZoneArmour Dorsal, ZoneArmour Ventral, ZoneArmour Stern)
 {
@@ -73,12 +113,35 @@ public sealed record ArmourSpec(ZoneArmour Bow, ZoneArmour Broadside, ZoneArmour
         new(mat, beltMm * 0.7f),
         new(mat, beltMm * 0.6f),
         new(mat, beltMm * 0.5f));
+
+    /// <summary><see cref="FromBelt(ArmourMaterial, float)"/> with a caller-supplied material (same zone multipliers).</summary>
+    public static ArmourSpec FromBelt(MaterialSpec mat, float beltMm) => new(
+        ZoneArmour.Of(mat, beltMm * 1.4f),
+        ZoneArmour.Of(mat, beltMm),
+        ZoneArmour.Of(mat, beltMm * 0.7f),
+        ZoneArmour.Of(mat, beltMm * 0.6f),
+        ZoneArmour.Of(mat, beltMm * 0.5f));
+
+    /// <summary>The same armour on every zone (e.g. one layered stack all round).</summary>
+    public static ArmourSpec Uniform(ZoneArmour zone) => new(zone, zone, zone, zone, zone);
 }
 
 /// <summary>One internal component (one hitbox).</summary>
 public sealed record ComponentSpec(string Id, string Name, ComponentCategory Category, float MassKg, float VolumeM3, float Hp)
 {
     public float DensityKgM3 => VolumeM3 > 0 ? MassKg / VolumeM3 : 1000f;
+
+    /// <summary>
+    /// Caller-supplied structure material of the module (null: the built-in steel-like structure). Scales how much a round
+    /// loses crossing it (by mass efficiency) and how fast fire and hot gas damage it (heat capacity, melting point, conductivity).
+    /// </summary>
+    public MaterialSpec? Material { get; init; }
+
+    /// <summary>
+    /// What a tank or hold holds (null: the gas / fire config's kerosene-like fuel). For fuel tanks its density, heat of
+    /// combustion, ignition temperature and O₂ demand set the ship's fuel (see docs/materials.md, "Fuel").
+    /// </summary>
+    public MaterialSpec? Contents { get; init; }
 }
 
 /// <summary>A Pulsar4X-style ship specification the 3D layout is built from.</summary>
@@ -94,6 +157,9 @@ public sealed record ShipSpec(
     float BulkheadMm = 10f,
     ArmourMaterial BulkheadMaterial = ArmourMaterial.StructuralSteel)
 {
+    /// <summary>Caller-supplied bulkhead material (null: the built-in <see cref="BulkheadMaterial"/>).</summary>
+    public MaterialSpec? BulkheadSpec { get; init; }
+
     /// <summary>Rough displacement estimate (tonnes) from the hull envelope.</summary>
     public float EstimatedTonnage => LengthM * BeamM * HeightM * 0.55f * 0.35f;
 }

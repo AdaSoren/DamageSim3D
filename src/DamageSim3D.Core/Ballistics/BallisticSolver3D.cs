@@ -89,6 +89,18 @@ public sealed class BallisticSolver3D
         return new PlateImpact(angle, cos, plate.ThicknessMm, rha, eff, overmatch, fromOutside);
     }
 
+    /// <summary>
+    /// Ricochet probability of <paramref name="p"/> on <paramref name="plate"/>: <see cref="RicochetProbability(ProjectileSpec, float)"/>
+    /// for a built-in material; for a caller-supplied one the window moves by <see cref="DerivedMaterial.RicochetShiftDeg"/>
+    /// (hard faces deflect rounds at shallower angles, soft ones grip them).
+    /// </summary>
+    public static float RicochetProbability(ProjectileSpec p, float angleDeg, in Plate plate) =>
+        plate.CustomMaterial is null ? RicochetProbability(p, angleDeg) : RicochetProbability(p, angleDeg - plate.Props.RicochetShiftDeg);
+
+    /// <summary>Shatter speed of <paramref name="p"/> against <paramref name="plate"/> (scaled by the plate's hardness for a caller-supplied material).</summary>
+    public static float ShatterSpeed(ProjectileSpec p, in Plate plate) =>
+        plate.CustomMaterial is null ? p.ShatterVelocityMs : p.ShatterVelocityMs * plate.Props.ShatterSpeedScale;
+
     /// <summary>Probability of a ricochet at <paramref name="angleDeg"/> for this round (0 below the window, 1 above).</summary>
     public static float RicochetProbability(ProjectileSpec p, float angleDeg)
     {
@@ -260,16 +272,21 @@ public sealed class BallisticSolver3D
                     eff = MathF.Max(eff, volEff);
                 }
                 float pen = p.PenetrationAt(v);
+                int priorHits = _state.PlateHits[plate.Index];
                 _state.PlateHits[plate.Index]++;
+                // A cracked brittle plate (caller-supplied ceramic and the like) is worth less on every later hit.
+                if (plate.CustomMaterial != null && priorHits > 0 && plate.Props.MultiHitLossPerHit > 0f)
+                    eff *= plate.Props.RhaFactorAfterHits(priorHits) / plate.Props.RhaFactor;
 
                 // Ricochet (external hull only, never when overmatched).
-                if (external && !imp.Overmatch && ricochets < MaxRicochets && _rng.NextFloat() < RicochetProbability(p, imp.AngleDeg))
+                if (external && !imp.Overmatch && ricochets < MaxRicochets && _rng.NextFloat() < RicochetProbability(p, imp.AngleDeg, plate))
                 {
                     var n = plate.Normal;
                     var refl = dir - 2f * Vector3.Dot(dir, n) * n;
                     var normalPart = Vector3.Dot(refl, n) * n;
                     var newDir = Vector3.Normalize(refl - normalPart * 0.65f);
                     var (rmin, _) = p.RicochetWindow;
+                    if (plate.CustomMaterial != null) rmin += plate.Props.RicochetShiftDeg;
                     float keep = 0.6f + 0.3f * Math.Clamp((imp.AngleDeg - rmin) / MathF.Max(90f - rmin, 1f), 0f, 1f);
                     float vNew = v * keep;
                     var e = new ReplayEvent(EventKind.Ricochet, _time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm, eff, pen,
@@ -284,13 +301,17 @@ public sealed class BallisticSolver3D
                     break;
                 }
 
+                if (plate.CustomMaterial != null && plate.Props.Brittleness >= 0.5f)
+                    _replay.Events.Add(new ReplayEvent(EventKind.PlateFractured, _time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm,
+                        eff, pen, pen >= eff, v, v, priorHits > 0 ? $"Brittle plate cracked further (hit {priorHits + 1})" : "Brittle plate cracked"));
+
                 if (pen >= eff)
                 {
                     float vbl = p.VelocityForPenetration(eff, v);
                     float vr = MathF.Sqrt(MathF.Max(v * v - vbl * vbl, 0f));
                     // Hypervelocity breakup (weight 0, i.e. skipped entirely, below 2.5 km/s normal speed).
                     BreakupResult br = HypervelocityBreakup && !hullExit
-                        ? HypervelocityModel.Breakup(p, v, imp.CosAngle, plate.Material, plate.ThicknessMm, vr)
+                        ? HypervelocityModel.Breakup(p, v, imp.CosAngle, plate.Props.Hypervelocity, plate.ThicknessMm, vr)
                         : default;
                     bool hv = br.FragmentedFraction > 0f;
                     bool destroyed = hv && br.FragmentedFraction >= 0.999f;
@@ -351,7 +372,7 @@ public sealed class BallisticSolver3D
                 }
                 else
                 {
-                    bool shatter = v > p.ShatterVelocityMs;
+                    bool shatter = v > ShatterSpeed(p, plate);
                     var e = new ReplayEvent(shatter ? EventKind.Shatter : EventKind.NonPenetration, _time, point, plate.Index, plate.Name,
                         imp.AngleDeg, imp.NominalMm, eff, pen, false, v, 0f, shatter ? "Shell shattered" : "Shell stopped by plate");
                     _replay.Events.Add(e);
@@ -449,8 +470,10 @@ public sealed class BallisticSolver3D
         float half = 15f + 12f * rel + (vr > 3000f ? 10f : 0f);
         float count = 4f + c / 6f * MathF.Sqrt(MathF.Max(vr, 1f) / 1000f) * (0.7f + MathF.Min(t / c, 1.5f));
         if (plate.Kind == PlateKind.Bulkhead) count *= 0.5f;
+        bool custom = plate.CustomMaterial != null;
+        if (custom) count *= plate.Props.SpallCountScale;
         int n = Math.Clamp((int)MathF.Round(count), 4, 48);
-        float plug = MathF.PI * (c / 2000f) * (c / 2000f) * (t / 1000f) * Materials.Get(plate.Material).DensityKgM3;
+        float plug = MathF.PI * (c / 2000f) * (c / 2000f) * (t / 1000f) * plate.Props.DensityKgM3;
         float mass = (plug + 0.1f * p.MassKg) / n;
         float range = 5f + c / 15f;
         for (int i = 0; i < n; i++)
@@ -458,6 +481,7 @@ public sealed class BallisticSolver3D
             var d = ConeDir(axis, half);
             float speed = vr * _rng.Range(0.45f, 0.9f);
             float pen = MathF.Max(3f, 0.18f * c * MathF.Pow(speed / 1000f, 1.2f));
+            if (custom) pen *= plate.Props.SpallPenetrationScale;
             TraceFragment(origin, d, speed, mass, pen, range, SegmentKind.Spall, time);
         }
         _replay.SpallFragmentCount += n;
@@ -514,10 +538,11 @@ public sealed class BallisticSolver3D
         float tan = MathF.Tan(c.HalfAngleDeg * MathF.PI / 180f);
         float radius = s * tan + c.RefDiameterMm / 2000f;
         float eN = delivered * cosW * cosW;
-        float wr = HypervelocityModel.RuptureEnergyJ(plate.Material, plate.ThicknessMm, radius);
+        var hm = plate.Props.Hypervelocity;
+        float wr = HypervelocityModel.RuptureEnergyJ(hm, plate.ThicknessMm, radius);
         float vN = c.MeanSpeed * cosW;
         float fragLim = c.LargestMm > 0f && c.Melt < 1f
-            ? HypervelocityModel.FragmentPerforationLimitMm(c.LargestMm, c.DensityKgM3, plate.Material, vN)
+            ? HypervelocityModel.FragmentPerforationLimitMm(c.LargestMm, c.DensityKgM3, hm, vN)
             : 0f;
         bool byLoad = eN >= wr;
         bool byFrag = plate.ThicknessMm <= fragLim;
@@ -526,10 +551,9 @@ public sealed class BallisticSolver3D
         _state.PlateHits[plate.Index]++;
 
         // Report as an equivalent thickness: what the cloud could tear / crater through (nominal mm → RHA, line of sight).
-        var hm = HypervelocityMaterials.Of(plate.Material);
         float tLoad = MathF.Sqrt(MathF.Max(eN, 0f) / (HypervelocityModel.RuptureEnergyFactor * hm.YieldMPa * 1e6f * radius)) * 1000f;
         float cap = MathF.Max(tLoad, fragLim);
-        float rhaK = Materials.Get(plate.Material).RhaFactor;
+        float rhaK = plate.Props.RhaFactor;
         bool fromInside = plate.Kind == PlateKind.Hull && Vector3.Dot(c.Axis, plate.Normal) > 0f;
         var outcome = !perforated ? DebrisCloudOutcome.Stopped : byLoad ? DebrisCloudOutcome.PerforatedByLoading : DebrisCloudOutcome.PerforatedByFragment;
         _replay.DebrisClouds.Add(Record(c, plate.Index, s, radius, eN, wr, fragLim, plate.ThicknessMm, outcome));
@@ -675,7 +699,7 @@ public sealed class BallisticSolver3D
                 _replay.VolumetricSamplesHit = samples; _replay.VolumetricSeam |= seam;
             }
 
-            if (imp.FromOutside && bounce < MaxRicochets && _rng.NextFloat() < RicochetProbability(p, imp.AngleDeg))
+            if (imp.FromOutside && bounce < MaxRicochets && _rng.NextFloat() < RicochetProbability(p, imp.AngleDeg, plate))
             {
                 var n = plate.Normal;
                 var refl = dir - 2f * Vector3.Dot(dir, n) * n;
@@ -814,7 +838,7 @@ public sealed class BallisticSolver3D
             var inner = point - nOut * (plate.ThicknessMm / 1000f + 0.01f);
             int n = Math.Clamp((int)(16 + 6 * tnt), 16, 64);
             float scab = MathF.PI * MathF.Pow(p.CalibreMm * 0.75f / 1000f, 2) * (plate.ThicknessMm / 1000f) * 0.3f *
-                         Materials.Get(plate.Material).DensityKgM3;
+                         plate.Props.DensityKgM3;
             float mass = MathF.Max(scab / n, 0.005f);
             for (int i = 0; i < n; i++)
             {
@@ -922,6 +946,8 @@ public sealed class BallisticSolver3D
 
     private void PlateBreach(in Plate plate, Vector3 point, Vector3 dir, float diameterM, SegmentKind source)
     {
+        // A bumper (outer layer of a layered zone) has empty space behind it: only the layer that seals the hull opens a hole.
+        if (plate.SpacedOuterLayer) return;
         bool hull = plate.Kind == PlateKind.Hull;
         var n = hull ? plate.Normal : (dir.X >= 0f ? Vector3.UnitX : -Vector3.UnitX);
         _replay.Breaches.Add(new BreachRecord(hull ? BreachKind.Hull : BreachKind.Bulkhead, point, n, diameterM, plate.Index, -1, false,

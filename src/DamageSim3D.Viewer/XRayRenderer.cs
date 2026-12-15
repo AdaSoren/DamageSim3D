@@ -296,6 +296,7 @@ public sealed class XRayRenderer
         EventKind.ReactorBreach => "REACTOR BREACH",
         EventKind.ShellStopped => "STOPPED",
         EventKind.DebrisCloud => $"DEBRIS CLOUD {e.VelocityBefore / 1000f:F1} km/s",
+        EventKind.PlateFractured => "PLATE CRACKED",
         _ => "",
     };
 }
