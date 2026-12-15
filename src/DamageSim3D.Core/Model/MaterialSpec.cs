@@ -4,17 +4,17 @@ using DamageSim3D.Core.Ballistics;
 namespace DamageSim3D.Core.Model;
 
 /// <summary>
-/// Physical properties of one material, SI units, supplied by the caller (or one of the built-in presets such as
-/// <see cref="Rha"/>). The ten positional fields mirror Pulsar4X's <c>MaterialProfile</c> one to one and in the same order, so a
+/// Physical properties of one material, SI units, supplied by the caller. DamageSim3D.Core ships no materials: every material
+/// comes from the caller (a ship's <see cref="ShipSpec.Materials"/> table, a spec on a zone / module / round, or a
+/// <see cref="MaterialDatabase"/> entry with a "profile"). The ten positional fields mirror Pulsar4X's <c>MaterialProfile</c> one to one and in the same order, so a
 /// host can pass a profile straight through:
 /// <code>new MaterialSpec(p.Key, p.DensityKgM3, p.HeatCapacityJKgK, p.ThermalConductivityWmK, p.MeltingPointK,
 ///     p.YieldStrengthPa, p.TensileStrengthPa, p.HardnessBrinell, p.Reflectivity, p.Elasticity)</code>
 /// Every solver parameter is derived from these numbers (<see cref="Derived"/>, docs/materials.md). The optional init-only
 /// fields refine the derivation when known; NaN (their default) means "not given, derive it". Zero, negative, NaN or infinite
 /// positional fields are treated as missing and replaced by the documented fallbacks of <see cref="MaterialConstants"/>.
-/// <para>Immutable. Two specs with equal fields are equal. The built-in presets are fixed instances: their solver numbers
-/// are the original hard-coded tables, so ships built only from presets give exactly the results they always did; any
-/// other spec (including a <c>with</c> copy of a preset) goes through the derivation.</para>
+/// <para>Immutable. Two specs with equal fields are equal. A spec resolved through a <see cref="MaterialDatabase"/> uses the
+/// entry's numbers (<see cref="Resolution"/>); an unresolved spec goes through the derivation.</para>
 /// </summary>
 /// <param name="Key">Name of the material, unique within a ship (Pulsar: <c>MaterialProfile.Key</c>).</param>
 /// <param name="DensityKgM3">kg/m³.</param>
@@ -65,63 +65,9 @@ public sealed record MaterialSpec(
     /// <summary>Fuels: kg O₂ burned per kg of fuel. Default: the gas / fire config value. Clamped to at least 0.1.</summary>
     public double StoichO2PerKg { get; init; } = double.NaN;
 
-    // ---------------------------------------------------------------- built-in presets (the original hard-coded set)
-
-    /// <summary>Rolled homogeneous armour. Solver numbers: RHA factor 1, the original RHA hypervelocity row.</summary>
-    public static readonly MaterialSpec Rha = new("rha", 7850, 470, 40, 1773, 950e6, 1100e6, 300, 0.55, 0.5);
-    /// <summary>Stainless steel (the Pulsar4X hull steel). Solver numbers: RHA factor 0.90, the original stainless row.</summary>
-    public static readonly MaterialSpec StainlessSteel = new("stainless-steel", 8000, 500, 16.3, 1673, 450e6, 620e6, 200, 0.6, 0.5);
-    /// <summary>Aluminium 5083 / 6061-T6 class. Solver numbers: RHA factor 0.33, the original aluminium row.</summary>
-    public static readonly MaterialSpec Aluminium = new("aluminium", 2700, 900, 167, 925, 276e6, 310e6, 95, 0.9, 0.5);
-    /// <summary>Titanium 6Al-4V. Solver numbers: RHA factor 0.65, the original titanium row.</summary>
-    public static readonly MaterialSpec Titanium = new("titanium", 4500, 526, 6.7, 1878, 880e6, 950e6, 334, 0.55, 0.5);
-    /// <summary>Notional composite armour (prototype value; not a physical material). Solver numbers: RHA factor 1.25, the original row.</summary>
-    public static readonly MaterialSpec Composite = new("composite", 3200, 1000, 5, 1500, 600e6, 700e6, 300, 0.3, 0.5);
-    /// <summary>Mild / structural steel (bulkheads). Solver numbers: RHA factor 0.70, the original structural steel row.</summary>
-    public static readonly MaterialSpec StructuralSteel = new("structural-steel", 7850, 486, 50, 1723, 250e6, 400e6, 120, 0.55, 0.5);
-
-    private static readonly MaterialSpec[] PresetTable = { Rha, StainlessSteel, Aluminium, Titanium, Composite, StructuralSteel };
-
-    /// <summary>The built-in spec of a preset enum value.</summary>
-    public static MaterialSpec FromPreset(ArmourMaterial m) => (uint)m < (uint)PresetTable.Length ? PresetTable[(int)m] : Rha;
-
-    /// <summary>Every built-in preset, in <see cref="ArmourMaterial"/> order.</summary>
-    public static IReadOnlyList<MaterialSpec> Presets => PresetTable;
-
-    /// <summary>The preset this instance is (by reference), or null for a caller-supplied spec (a <c>with</c> copy of a preset is caller-supplied).</summary>
-    public ArmourMaterial? BuiltInPreset
-    {
-        get
-        {
-            for (int i = 0; i < PresetTable.Length; i++)
-                if (ReferenceEquals(PresetTable[i], this)) return (ArmourMaterial)i;
-            return null;
-        }
-    }
-
-    /// <summary>True for the built-in preset instances.</summary>
-    public bool IsBuiltIn => BuiltInPreset != null;
-
-    /// <summary>
-    /// The preset to show for this material where only an enum fits (display, older data formats): the preset itself, else the
-    /// preset of nearest density (ties: the earlier preset). Never used for physics of a caller-supplied spec.
-    /// </summary>
-    public ArmourMaterial NearestPreset
-    {
-        get
-        {
-            if (BuiltInPreset is { } p) return p;
-            double rho = MaterialDerivation.Sanitize(this).DensityKgM3;
-            int best = 0;
-            for (int i = 1; i < PresetTable.Length; i++)
-                if (Math.Abs(PresetTable[i].DensityKgM3 - rho) < Math.Abs(PresetTable[best].DensityKgM3 - rho)) best = i;
-            return (ArmourMaterial)best;
-        }
-    }
-
     /// <summary>
     /// Every solver parameter of this material: the <see cref="Resolution"/>'s numbers when the spec was resolved through a
-    /// <see cref="MaterialDatabase"/>, else the derivation (computed once per instance and cached) or a preset's fixed tables.
+    /// <see cref="MaterialDatabase"/>, else the derivation (computed once per instance and cached).
     /// </summary>
     public DerivedMaterial Derived => MaterialDerivation.Get(this);
 
@@ -185,7 +131,7 @@ public sealed record MaterialSpec(
         foreach (double d in Fields()) w.Write(d);
     }
 
-    /// <summary>Reads a spec written by <see cref="WriteTo"/>. A written built-in preset comes back as an equal caller-supplied copy.</summary>
+    /// <summary>Reads a spec written by <see cref="WriteTo"/>. The resolution is not written: resolve again after reading.</summary>
     public static MaterialSpec ReadFrom(BinaryReader r)
     {
         string key = r.ReadString();
@@ -211,8 +157,8 @@ public enum MaterialClass : byte
 }
 
 /// <summary>
-/// Every number the solver uses for one material. For a built-in preset these are the original tables; for a caller-supplied
-/// <see cref="MaterialSpec"/> they are derived (<see cref="MaterialDerivation"/>). All values are finite.
+/// Every number the solver uses for one material: from a materials file entry where the spec was resolved through one, else
+/// derived from the profile (<see cref="MaterialDerivation"/>). All values are finite.
 /// </summary>
 /// <param name="RhaFactor">Line-of-sight thickness of RHA one mm of this material is worth against kinetic rounds.</param>
 /// <param name="DensityKgM3">Density used for plugs, scabs and spall (kg/m³).</param>
@@ -229,7 +175,6 @@ public enum MaterialClass : byte
 /// <param name="HotGasThresholdScale">Multiplier on the hot-gas damage threshold temperature.</param>
 public sealed record DerivedMaterial(
     string Name,
-    bool IsBuiltIn,
     MaterialClass Class,
     float RhaFactor,
     float DensityKgM3,
@@ -257,10 +202,22 @@ public sealed record DerivedMaterial(
 
 /// <summary>
 /// Every constant of the material derivation, in one place (documented in docs/materials.md). Changing one changes the
-/// results of caller-supplied materials only; the built-in presets do not use them.
+/// numbers of every material that has no materials-file entry (or whose entry leaves the number out).
 /// </summary>
 public static class MaterialConstants
 {
+    /// <summary>
+    /// The reference RHA profile of the derivation (ρ 7850, c 470, k 40, Tm 1773 K, yield 950 MPa, UTS 1100 MPa, HB 300). RHA is
+    /// the unit of the RHA factor ("mm of RHA per mm"), so the derivation needs its numbers; it is not a material the engine
+    /// uses for any plate, module or round.
+    /// </summary>
+    public static readonly MaterialSpec RhaReference = new("rha-reference", 7850, 470, 40, 1773, 950e6, 1100e6, 300, 0.55, 0.5);
+    /// <summary>
+    /// Shock data of the reference RHA, used only to express debris-fragment penetration in mm of RHA (the unit of
+    /// <see cref="DerivedMaterial.RhaFactor"/>); never used as a plate's material.
+    /// </summary>
+    public static readonly Ballistics.HypervelocityMaterial RhaReferenceShock = new("RHA reference", 7850f, 4.57f, 1.49f, 950f, 300f, 5.05f, 200f, 280f);
+
     /// <summary>Ambient / initial temperature, K.</summary>
     public const double AmbientK = 293.15;
     /// <summary>Flow strength from hardness: σ ≈ 3.45 MPa per Brinell number (the UTS ≈ 3.45·HB rule of thumb for steels).</summary>
@@ -388,31 +345,8 @@ public static class MaterialDerivation
         return new ProjectileMaterialData(d.Name, F(rho), F(k), F(shatter), normalises, heavy ? MaterialConstants.FastRicochetMinDeg : 0f,
             heavy ? MaterialConstants.FastRicochetMaxDeg : 0f, d.Hypervelocity with { DensityKgM3 = F(rho) });
     }
-    private static readonly DerivedMaterial[] BuiltIn = BuildBuiltIns();
-
-    /// <summary>The solver numbers of a built-in preset: exactly the original tables.</summary>
-    public static DerivedMaterial OfPreset(ArmourMaterial m) => (uint)m < (uint)BuiltIn.Length ? BuiltIn[(int)m] : BuiltIn[0];
-
-    /// <summary>The solver numbers of a spec (cached per instance).</summary>
-    public static DerivedMaterial Get(MaterialSpec spec)
-    {
-        if (spec.Resolution is { } r) return r.Material;
-        if (spec.BuiltInPreset is { } p) return BuiltIn[(int)p];
-        return Cache.GetValue(spec, Derive);
-    }
-
-    private static DerivedMaterial[] BuildBuiltIns()
-    {
-        var all = new DerivedMaterial[6];
-        for (int i = 0; i < all.Length; i++)
-        {
-            var m = (ArmourMaterial)i;
-            var info = Materials.Get(m);
-            all[i] = new DerivedMaterial(info.Name, true, m == ArmourMaterial.Composite ? MaterialClass.Ceramic : MaterialClass.Metal, info.RhaFactor,
-                info.DensityKgM3, HypervelocityMaterials.Of(m), 0f, 0f, 1f, 1f, 0f, 1f, 1f, info.RhaFactor * 7850f / info.DensityKgM3, 1f, 1f, 0f);
-        }
-        return all;
-    }
+    /// <summary>The solver numbers of a spec: its <see cref="MaterialSpec.Resolution"/>'s, else derived (cached per instance).</summary>
+    public static DerivedMaterial Get(MaterialSpec spec) => spec.Resolution is { } r ? r.Material : Cache.GetValue(spec, Derive);
 
     private static bool Ok(double x) => double.IsFinite(x) && x > 0;
 
@@ -511,10 +445,10 @@ public static class MaterialDerivation
     internal static DerivedMaterial Derive(MaterialSpec raw, MaterialClass? classOverride, double c0KmSOverride, double slopeOverride)
     {
         var s = Sanitize(raw);
-        var rhaRef = MaterialSpec.Rha;
+        var rhaRef = MaterialConstants.RhaReference;
         double rho = s.DensityKgM3, rhoRef = rhaRef.DensityKgM3;
 
-        // Kinetic resistance relative to RHA (a with-copy of the RHA preset gives exactly 1).
+        // Kinetic resistance relative to RHA (the reference RHA profile gives exactly 1).
         double rf = RelativePenetration(rhaRef) / RelativePenetration(s);
         double me = Math.Clamp(rf * rhoRef / rho, MaterialConstants.MinMassEfficiency, MaterialConstants.MaxMassEfficiency);
 
@@ -555,25 +489,21 @@ public static class MaterialDerivation
         double hot = Math.Clamp(s.MeltingPointK / MaterialConstants.FireReferenceMeltK, MaterialConstants.MinHotGasThresholdScale,
             MaterialConstants.MaxHotGasThresholdScale);
 
-        return new DerivedMaterial(s.Key ?? "", false, cls, F(rf), F(rho), hv, F(brittle),
+        return new DerivedMaterial(s.Key ?? "", cls, F(rf), F(rho), hv, F(brittle),
             F(MaterialConstants.MultiHitLoss * brittle), F(1 - MaterialConstants.MultiHitMaxLoss * brittle), F(shatter), F(rico), F(spallN),
             F(spallPen), F(me), F(vuln), F(hot), F(vapour));
     }
 }
 
 /// <summary>
-/// A small key → <see cref="MaterialSpec"/> lookup, so blocks can refer to materials by key. Starts with the built-in presets
-/// (keys "rha", "stainless-steel", "aluminium", "titanium", "composite", "structural-steel"); caller specs are added or replace
-/// entries by key (ordinal). Not thread-safe while being filled; read-only use is safe.
+/// A small key → <see cref="MaterialSpec"/> lookup, so blocks can refer to materials by key. Starts empty; caller specs are
+/// added or replace entries by key (ordinal). Not thread-safe while being filled; read-only use is safe.
 /// </summary>
 public sealed class MaterialRegistry
 {
     private readonly Dictionary<string, MaterialSpec> _byKey = new(StringComparer.Ordinal);
 
-    public MaterialRegistry(bool withPresets = true)
-    {
-        if (withPresets) foreach (var p in MaterialSpec.Presets) _byKey[p.Key] = p;
-    }
+    public MaterialRegistry() { }
 
     public MaterialRegistry Add(MaterialSpec spec)
     {
@@ -591,9 +521,9 @@ public sealed class MaterialRegistry
     /// Reads a JSON array of materials: objects with "Key" and any of the <see cref="MaterialSpec"/> field names (missing
     /// numbers are 0 for the ten profile fields, i.e. fallbacks, and "not given" for the optional ones).
     /// </summary>
-    public static MaterialRegistry FromJson(string json, bool withPresets = true)
+    public static MaterialRegistry FromJson(string json)
     {
-        var reg = new MaterialRegistry(withPresets);
+        var reg = new MaterialRegistry();
         using var doc = System.Text.Json.JsonDocument.Parse(json);
         foreach (var e in doc.RootElement.EnumerateArray())
         {

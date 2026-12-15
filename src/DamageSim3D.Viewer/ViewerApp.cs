@@ -56,13 +56,12 @@ public sealed class ViewerApp
     public IReadOnlyList<HitReplay3D> LastBatch => _batch;
     public GasFireSim Gas => _gas;
 
-    public ViewerApp(MaterialDatabase? materials = null)
+    public ViewerApp(MaterialDatabase materials, bool printReport = false)
     {
-        // With --materials the ships resolve through the default file plus the given file / folder; the report (which entry
-        // each material used, every fallback) is printed so fallbacks are never silent.
-        _ships = materials == null ? _specs.Select(ShipLayout3DBuilder.Build).ToArray()
-            : _specs.Select(s => ShipLayout3DBuilder.Build(s, materials)).ToArray();
-        if (materials != null) MaterialsCli.PrintReport(materials, _ships);
+        // The ships resolve through the sample materials file (with --materials: plus the given file / folder, and the report
+        // of which entry each material used and every fallback is printed so fallbacks are never silent).
+        _ships = _specs.Select(s => ShipLayout3DBuilder.Build(s, materials)).ToArray();
+        if (printReport) MaterialsCli.PrintReport(materials, _ships);
         _state = new ShipDamageState(Ship);
         _gas = new GasFireSim(Ship);
         // JIT warm-up on throwaway states so the first displayed solve time is representative.
@@ -352,8 +351,9 @@ public sealed class ViewerApp
                     var a = s.Armour[z];
                     ImGui.TableNextRow();
                     ImGui.TableNextColumn(); ImGui.Text(z.ToString());
-                    ImGui.TableNextColumn(); ImGui.Text(Materials.Get(a.Material).Name);
-                    ImGui.TableNextColumn(); ImGui.Text($"{a.ThicknessMm:F0} ({a.ThicknessMm * Materials.Get(a.Material).RhaFactor:F0})");
+                    var zm = a.MaterialSpec?.Derived; // the built ship's spec has every zone resolved
+                    ImGui.TableNextColumn(); ImGui.Text(a.IsLayered ? $"{a.Layers!.Count} layers" : zm?.Name ?? "?");
+                    ImGui.TableNextColumn(); ImGui.Text($"{a.ThicknessMm:F0} ({a.ThicknessMm * (zm?.RhaFactor ?? 0f):F0})");
                 }
                 ImGui.EndTable();
             }
@@ -372,7 +372,7 @@ public sealed class ViewerApp
             changed |= ImGui.DragFloat("Mass (kg)", ref mass, 0.05f, 0.01f, 200f, "%.2f");
             changed |= ImGui.DragFloat("Velocity (m/s)", ref vel, 10f, 100f, 12000f, "%.0f");
             changed |= ImGui.DragFloat("Length (cal)", ref len, 0.1f, 1f, 30f, "%.1f");
-            int mat = (int)_proj.Material;
+            int mat = (int)(_proj.Material ?? ProjectileMaterial.Steel); // unset: the database's default projectile key (sample: steel)
             changed |= ImGui.Combo("Material", ref mat, new[] { "Steel", "Tungsten", "Aluminium" }, 3);
             float ex = _proj.ExplosiveKg, fs = _proj.FuseSensitivityMm, fd = _proj.FuseDelayM, hp = _proj.HeatPenetrationMm, hs = _proj.HeshPenetrationMm;
             if (_proj.Warhead != WarheadType.AP) changed |= ImGui.DragFloat("Explosive (kg TNT)", ref ex, 0.01f, 0f, 50f, "%.2f");
@@ -389,7 +389,7 @@ public sealed class ViewerApp
                     CalibreMm = cal, MassKg = mass, VelocityMs = vel, LengthCalibres = len, Material = (ProjectileMaterial)mat,
                     ExplosiveKg = ex, FuseSensitivityMm = fs, FuseDelayM = fd, HeatPenetrationMm = hp, HeshPenetrationMm = hs,
                 };
-            if (_proj.IsKinetic) ImGui.Text($"Penetration @ muzzle: {_proj.PenetrationAt(_proj.VelocityMs):F0} mm RHA");
+            if (_proj.IsKinetic) ImGui.Text($"Penetration @ muzzle: {Ship.ResolveProjectile(_proj).PenetrationAt(_proj.VelocityMs):F0} mm RHA");
             else if (_proj.Warhead == WarheadType.HEAT) ImGui.Text($"Jet: {_proj.HeatPenetrationMm:F0} mm RHA (velocity independent)");
             else if (_proj.Warhead == WarheadType.HESH) ImGui.Text($"Scabs plates up to {_proj.HeshPenetrationMm:F0} mm");
             else ImGui.Text($"Blast breaches up to {_proj.HeBlastPenetrationMm:F0} mm RHA");

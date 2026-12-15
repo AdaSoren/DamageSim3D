@@ -4,16 +4,17 @@ namespace DamageSim3D.Core.Model;
 
 /// <summary>
 /// One flat square plate of a test stack: material, thickness and depth behind the front face (m). <see cref="Spec"/> holds a
-/// caller-supplied material (build with <see cref="Of"/>); then <see cref="Material"/> is only its nearest preset.
+/// caller-supplied material (build with <see cref="Of"/>; then <see cref="Material"/> is <see cref="ArmourMaterial.Custom"/>);
+/// otherwise <see cref="Material"/> is a legacy key resolved through the database the stack is built with.
 /// </summary>
 public readonly record struct TargetPlate(ArmourMaterial Material, float ThicknessMm, float DepthM)
 {
-    /// <summary>Caller-supplied material (null: the built-in <see cref="Material"/>).</summary>
+    /// <summary>Caller-supplied material (null: the key of the legacy <see cref="Material"/>).</summary>
     public MaterialSpec? Spec { get; init; }
 
-    /// <summary>A plate of <paramref name="spec"/> (a built-in preset instance gives exactly the enum form).</summary>
+    /// <summary>A plate of <paramref name="spec"/>.</summary>
     public static TargetPlate Of(MaterialSpec spec, float thicknessMm, float depthM) =>
-        spec.BuiltInPreset is { } p ? new TargetPlate(p, thicknessMm, depthM) : new TargetPlate(spec.NearestPreset, thicknessMm, depthM) { Spec = spec };
+        new(ArmourMaterial.Custom, thicknessMm, depthM) { Spec = spec ?? throw new ArgumentNullException(nameof(spec)) };
 }
 
 /// <summary>
@@ -23,10 +24,18 @@ public readonly record struct TargetPlate(ArmourMaterial Material, float Thickne
 /// </summary>
 public static class PlateTargets
 {
-    /// <summary>A stack of plates; plate 0 sits at x = 0, the others at x = -DepthM.</summary>
-    public static ShipModel Stack(IReadOnlyList<TargetPlate> stack, float halfSizeM = 1f)
+    /// <summary><see cref="Stack(IReadOnlyList{TargetPlate}, MaterialDatabase, float)"/> with <see cref="MaterialDatabase.Empty"/> (plates of caller specs only).</summary>
+    public static ShipModel Stack(IReadOnlyList<TargetPlate> stack, float halfSizeM = 1f) => Stack(stack, MaterialDatabase.Empty, halfSizeM);
+
+    /// <summary>
+    /// A stack of plates; plate 0 sits at x = 0, the others at x = -DepthM. Plate materials and the rounds fired at the stack are
+    /// resolved through <paramref name="materials"/> (legacy enum plates by their key).
+    /// </summary>
+    public static ShipModel Stack(IReadOnlyList<TargetPlate> stack, MaterialDatabase materials, float halfSizeM = 1f)
     {
+        ArgumentNullException.ThrowIfNull(materials);
         if (stack.Count == 0) throw new ArgumentException("At least one plate is needed.", nameof(stack));
+        var resolver = new MaterialResolver(materials, null);
         var plates = new List<Plate>();
         var verts = new List<Vector3>();
         var idx = new List<(int, int, int)>();
@@ -41,30 +50,27 @@ public static class PlateTargets
             idx.Add((v0, v0 + 1, v0 + 2));
             idx.Add((v0, v0 + 2, v0 + 3));
             string name = $"Plate {i}";
-            if (tp.Spec is { } custom)
-            {
-                plates.Add(ShipLayout3DBuilder.MakePlate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, custom, tp.ThicknessMm, name));
-                plates.Add(ShipLayout3DBuilder.MakePlate(plates.Count, a, c, d, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, custom, tp.ThicknessMm, name));
-                continue;
-            }
-            plates.Add(new Plate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, tp.Material, tp.ThicknessMm, name));
-            plates.Add(new Plate(plates.Count, a, c, d, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, tp.Material, tp.ThicknessMm, name));
+            var m = tp.Spec is { } custom ? resolver.Resolve(custom, MaterialRole.Armour, name)
+                : resolver.ResolveKey(LegacyMaterialKeys.KeyOf(tp.Material), MaterialRole.Armour, $"{name} (ArmourMaterial.{tp.Material})");
+            plates.Add(ShipLayout3DBuilder.MakePlate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, m, tp.ThicknessMm, name));
+            plates.Add(ShipLayout3DBuilder.MakePlate(plates.Count, a, c, d, Vector3.UnitX, PlateKind.Hull, ArmourZone.Bow, m, tp.ThicknessMm, name));
         }
         float depth = stack.Max(p => p.DepthM);
         var first = stack[0];
         var spec = new ShipSpec("plate-target", "Plate target", $"{stack.Count}-plate test stack",
             MathF.Max(depth, 0.01f), 2f * h, 2f * h, ArmourSpec.FromBelt(first.Material, first.ThicknessMm), Array.Empty<ComponentSpec>());
-        return new ShipModel(spec, plates, Array.Empty<Module>(), Array.Empty<float>(), verts, idx);
+        return new ShipModel(spec, plates, Array.Empty<Module>(), Array.Empty<float>(), verts, idx) { Resolver = resolver };
     }
 
-    /// <summary>Classic Whipple shield: bumper, empty gap of <paramref name="gapM"/>, rear wall.</summary>
-    public static ShipModel Whipple(float bumperMm, float gapM, float rearWallMm, ArmourMaterial material = ArmourMaterial.Aluminium,
+    /// <summary>Classic Whipple shield of a legacy material key (resolved through <paramref name="materials"/>): bumper, empty gap of <paramref name="gapM"/>, rear wall.</summary>
+    public static ShipModel Whipple(float bumperMm, float gapM, float rearWallMm, MaterialDatabase materials, ArmourMaterial material = ArmourMaterial.Aluminium,
         float halfSizeM = 1f) =>
-        Stack(new[] { new TargetPlate(material, bumperMm, 0f), new TargetPlate(material, rearWallMm, gapM) }, halfSizeM);
+        Stack(new[] { new TargetPlate(material, bumperMm, 0f), new TargetPlate(material, rearWallMm, gapM) }, materials, halfSizeM);
 
-    /// <summary><see cref="Whipple(float, float, float, ArmourMaterial, float)"/> with caller-supplied bumper and rear-wall materials.</summary>
-    public static ShipModel Whipple(MaterialSpec bumper, float bumperMm, float gapM, MaterialSpec rearWall, float rearWallMm, float halfSizeM = 1f) =>
-        Stack(new[] { TargetPlate.Of(bumper, bumperMm, 0f), TargetPlate.Of(rearWall, rearWallMm, gapM) }, halfSizeM);
+    /// <summary>A Whipple shield with caller-supplied bumper and rear-wall materials (resolved through <paramref name="materials"/>, default <see cref="MaterialDatabase.Empty"/>).</summary>
+    public static ShipModel Whipple(MaterialSpec bumper, float bumperMm, float gapM, MaterialSpec rearWall, float rearWallMm, float halfSizeM = 1f,
+        MaterialDatabase? materials = null) =>
+        Stack(new[] { TargetPlate.Of(bumper, bumperMm, 0f), TargetPlate.Of(rearWall, rearWallMm, gapM) }, materials ?? MaterialDatabase.Empty, halfSizeM);
 
     /// <summary>
     /// The plate positions of a layered zone, outermost first: layer 0 at depth 0, layer i at the depth of layer i − 1 plus its
@@ -83,7 +89,8 @@ public static class PlateTargets
     }
 
     /// <summary>A plate-stack target of a layered zone (see <see cref="LayerStack"/>).</summary>
-    public static ShipModel Layered(IReadOnlyList<ArmourLayer> layers, float halfSizeM = 1f) => Stack(LayerStack(layers), halfSizeM);
+    public static ShipModel Layered(IReadOnlyList<ArmourLayer> layers, float halfSizeM = 1f, MaterialDatabase? materials = null) =>
+        Stack(LayerStack(layers), materials ?? MaterialDatabase.Empty, halfSizeM);
 
     /// <summary>Index (0-based, in stack order) of the stack plate a solver plate index belongs to.</summary>
     public static int StackIndexOf(int plateIndex) => plateIndex / 2;

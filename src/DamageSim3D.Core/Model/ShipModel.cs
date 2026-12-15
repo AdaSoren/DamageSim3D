@@ -11,9 +11,10 @@ public enum PlateKind
 }
 
 /// <summary>
-/// One armour/structure triangle with its own material and thickness. <see cref="Material"/> is the built-in preset; a plate of a
-/// caller-supplied material also carries it in <see cref="CustomMaterial"/> (then <see cref="Material"/> is only the nearest preset,
-/// for display) and every solver number comes from <see cref="Props"/>.
+/// One armour/structure triangle with its own material and thickness. The material is <see cref="CustomMaterial"/> (always set
+/// on plates built by <see cref="ShipLayout3DBuilder"/> and <see cref="PlateTargets"/>); every solver number comes from
+/// <see cref="Props"/>. <see cref="Material"/> is a label only: the legacy enum whose old built-in numbers the material has
+/// exactly (then <see cref="LegacyFingerprint"/> is true), else <see cref="ArmourMaterial.Custom"/>.
 /// </summary>
 public readonly record struct Plate(
     int Index,
@@ -32,8 +33,15 @@ public readonly record struct Plate(
     public float Area => Vector3.Cross(B - A, C - A).Length() * 0.5f;
     public float RhaThicknessMm => ThicknessMm * Props.RhaFactor;
 
-    /// <summary>Caller-supplied material of this plate, or null for the built-in preset <see cref="Material"/>.</summary>
+    /// <summary>The plate's material (resolved through the ship's table and database). Null only on a hand-made plate, which cannot be shot.</summary>
     public MaterialSpec? CustomMaterial { get; init; }
+
+    /// <summary>
+    /// True when the material's numbers are exactly an old built-in table's (<see cref="LegacyFingerprints"/>): the plate then
+    /// hashes in <see cref="DamageSim3D.Core.GasFire.DamageSnapshot.ModelFingerprint"/> as before Core dropped its built-in
+    /// materials (the enum only), so snapshots saved then still load. Never changes physics.
+    /// </summary>
+    public bool LegacyFingerprint { get; init; }
 
     /// <summary>
     /// Layered armour: 0 for an ordinary plate and the outermost layer of a zone, 1, 2... for the layers behind it. Only the
@@ -47,11 +55,14 @@ public readonly record struct Plate(
     /// <summary>False for <see cref="SpacedOuterLayer"/> plates.</summary>
     public bool SealsHull => !SpacedOuterLayer;
 
-    /// <summary>The plate's material as a spec (the preset instance when no custom material is set).</summary>
-    public MaterialSpec MaterialSpec => CustomMaterial ?? MaterialSpec.FromPreset(Material);
+    /// <summary>The plate's material as a spec.</summary>
+    public MaterialSpec MaterialSpec => CustomMaterial ?? throw NoMaterial();
 
     /// <summary>Every solver number of the plate's material.</summary>
-    public DerivedMaterial Props => CustomMaterial is null ? MaterialDerivation.OfPreset(Material) : CustomMaterial.Derived;
+    public DerivedMaterial Props => (CustomMaterial ?? throw NoMaterial()).Derived;
+
+    private InvalidOperationException NoMaterial() =>
+        new($"Plate {Index} ('{Name}') has no material: build plates with ShipLayout3DBuilder.MakePlate (or PlateTargets / ShipLayout3DBuilder.Build), which set CustomMaterial.");
 }
 
 public enum Compartment
@@ -147,16 +158,17 @@ public sealed class ShipModel
 
     /// <summary>
     /// <paramref name="p"/> with its material resolved for this ship: <see cref="ProjectileSpec.MaterialKey"/> through the ship's
-    /// material table and database, a <see cref="ProjectileSpec.CustomMaterial"/> through the database. An enum-only projectile
-    /// is returned as it is. The solver calls this for every shot.
+    /// material table and database, a <see cref="ProjectileSpec.CustomMaterial"/> through the database, a legacy
+    /// <see cref="ProjectileSpec.Material"/> by its key, and a round with none of them by the database's
+    /// <see cref="MaterialDatabase.DefaultProjectileKey"/> (unset: <see cref="MaterialDefaultMissingException"/>). The solver
+    /// calls this for every shot.
     /// </summary>
     public ProjectileSpec ResolveProjectile(ProjectileSpec p)
     {
-        if (p.CustomMaterial == null && p.MaterialKey == null) return p;
         if (Resolver != null) return Resolver.ResolveProjectile(p);
         if (p.CustomMaterial == null)
-            throw new InvalidOperationException($"Projectile '{p.Name}' names its material by key ('{p.MaterialKey}') but this model has no material " +
-                                                "table or database (it was not built by ShipLayout3DBuilder). Resolve it first with MaterialDatabase.Resolve(projectile, table).");
+            throw new InvalidOperationException($"Projectile '{p.Name}' has no resolved material and this model has no material table or database " +
+                                                "(it was not built by ShipLayout3DBuilder or PlateTargets). Resolve it first with MaterialDatabase.Resolve(projectile, table).");
         return p;
     }
 }

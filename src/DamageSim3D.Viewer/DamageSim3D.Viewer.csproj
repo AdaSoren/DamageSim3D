@@ -18,6 +18,10 @@
     <None Include="native/linux-x64/libSDL3.so" Link="libSDL3.so" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Sample materials (DamageSim3D.Core ships none): copied beside the binary as Data/materials.json; the tests link it too. -->
+    <None Update="Data/materials.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\DamageSim3D.Core\DamageSim3D.Core.csproj" />
   </ItemGroup>
 </Project>

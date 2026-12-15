@@ -4,11 +4,6 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The default materials file: embedded (MaterialDatabase.Default) and copied beside the binaries as Data/materials.json for modders. -->
-    <EmbeddedResource Include="Data/materials.json" LogicalName="DamageSim3D.Core.Data.materials.json" />
-    <None Update="Data/materials.json" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-  <ItemGroup>
     <InternalsVisibleTo Include="DamageSim3D.Tests" />
   </ItemGroup>
 </Project>

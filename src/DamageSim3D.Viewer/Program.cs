@@ -51,7 +51,8 @@ var style = ImGui.GetStyle();
 style.WindowRounding = 4f;
 style.FrameRounding = 3f;
 var backend = new ImGuiSdl3Backend(window, renderer);
-var app = new ViewerApp(MaterialsCli.FromArgs(args));
+var cliMaterials = MaterialsCli.FromArgs(args);
+var app = new ViewerApp(cliMaterials ?? SampleData.Materials, printReport: cliMaterials != null);
 if (screenshot != null)
 {
     if (args.Contains("--classic-demo")) app.PrepareDemo();
@@ -112,14 +113,14 @@ internal static class Smoke
         var solver = new BallisticSolver3D();
         int failures = 0;
         // JIT warm-up so the µs column reflects steady-state solve cost.
-        var warmShip = ShipLayout3DBuilder.Build(ShipPresets.Xerxes());
+        var warmShip = ShipLayout3DBuilder.Build(ShipPresets.Xerxes(), SampleData.Materials);
         var warmState = new ShipDamageState(warmShip);
         for (int i = 0; i < 300; i++)
             solver.Fire(warmShip, warmState, new ShotRequest(WeaponPresets.All[i % WeaponPresets.All.Count], i * 37f, (i % 9) * 5f - 20f, Vector3.Zero, (ulong)i));
         Console.WriteLine($"{"Ship",-28} {"Warhead",-34} {"Verdict",-16} {"Angle",6} {"Nom",5} {"LOS",5} {"Spall",5} {"Burst",5} {"Mods",4} {"µs",7}");
         foreach (var spec in ShipPresets.All)
         {
-            var ship = ShipLayout3DBuilder.Build(spec);
+            var ship = ShipLayout3DBuilder.Build(spec, SampleData.Materials);
             foreach (var p in WeaponPresets.All)
             {
                 var state = new ShipDamageState(ship);
@@ -135,7 +136,7 @@ internal static class Smoke
         Console.WriteLine($"{"Ship",-28} {"Warhead",-8} {"Holes",5} {"FineBlk",7} {"Cones",5} {"Burning",7} {"Vent kg",8} {"µs/step",8} Ledger");
         foreach (var spec in ShipPresets.All)
         {
-            var ship = ShipLayout3DBuilder.Build(spec);
+            var ship = ShipLayout3DBuilder.Build(spec, SampleData.Materials);
             foreach (var p in WeaponPresets.All)
             {
                 var session = new DamageSim3D.Core.GasFire.DamageSession(ship);
@@ -162,8 +163,23 @@ internal static class Smoke
 }
 
 /// <summary>
+/// The viewer's sample materials (DamageSim3D.Core ships none): Data/materials.json beside the viewer binary (source:
+/// src/DamageSim3D.Viewer/Data/materials.json). It has entries for every legacy enum key used by the sample ships and
+/// weapons, plus the default bulkhead and projectile keys.
+/// </summary>
+internal static class SampleData
+{
+    public static string MaterialsPath => Path.Combine(AppContext.BaseDirectory, "Data", "materials.json");
+
+    private static readonly Lazy<MaterialDatabase> Lazy = new(() => MaterialDatabase.Load(MaterialsPath));
+
+    /// <summary>The sample materials file, loaded once.</summary>
+    public static MaterialDatabase Materials => Lazy.Value;
+}
+
+/// <summary>
 /// Materials file options:
-///   --materials PATH          resolve the preset ships through the default materials file with PATH (a .json file or a folder of
+///   --materials PATH          resolve the preset ships through the sample materials file with PATH (a .json file or a folder of
 ///                             them, sorted by file name) laid over it; prints which entry each material used and every fallback
 ///   --materials-report [--materials PATH]   headless: prints the database, the preset ships' report and a ship built only
 ///                             from caller materials (ceramic and plastic have no entry: shown as fallbacks), then exits
@@ -177,7 +193,7 @@ internal static class MaterialsCli
         string path = args[i + 1];
         var log = (MaterialLogMessage m) => Console.WriteLine("materials: " + m);
         var mod = Directory.Exists(path) ? MaterialDatabase.LoadDirectory(path) : MaterialDatabase.Load(path);
-        return MaterialDatabase.Default.Overlay(mod).WithLog(m => { if (m.Level == MaterialLogLevel.Warning) log(m); });
+        return SampleData.Materials.Overlay(mod).WithLog(m => { if (m.Level == MaterialLogLevel.Warning) log(m); });
     }
 
     public static void PrintReport(MaterialDatabase db, IEnumerable<ShipModel> ships)
@@ -194,7 +210,7 @@ internal static class MaterialsCli
 
     public static int Run(string[] args)
     {
-        var db = FromArgs(args) ?? MaterialDatabase.Default;
+        var db = FromArgs(args) ?? SampleData.Materials;
         foreach (var e in db.Entries) Console.WriteLine($"entry {e.Id,-18} aliases [{string.Join(", ", e.Aliases)}] from {string.Join(" + ", e.Files)}");
         PrintReport(db, ShipPresets.All.Select(s => ShipLayout3DBuilder.Build(s, db)));
         var x = ShipPresets.Xerxes();

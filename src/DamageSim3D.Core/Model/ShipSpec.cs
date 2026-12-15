@@ -1,5 +1,11 @@
 namespace DamageSim3D.Core.Model;
 
+/// <summary>
+/// Legacy material names for sample ships and tests. Each value is only a material key (<see cref="LegacyMaterialKeys.KeyOf(ArmourMaterial)"/>):
+/// "rha", "stainless-steel", "aluminium", "titanium", "composite", "structural-steel", resolved through the ship's material
+/// table and the <see cref="MaterialDatabase"/> the ship is built with. Core has no numbers for them (the viewer's sample file
+/// has). <see cref="Custom"/> marks a plate or zone whose material is a caller <see cref="MaterialSpec"/>.
+/// </summary>
 public enum ArmourMaterial
 {
     Rha,
@@ -8,6 +14,8 @@ public enum ArmourMaterial
     Titanium,
     Composite,
     StructuralSteel,
+    /// <summary>A caller-supplied material (the spec is on the zone, layer or plate); no key.</summary>
+    Custom = 255,
 }
 
 public enum ArmourZone
@@ -32,26 +40,6 @@ public enum ComponentCategory
     Structure,
 }
 
-public readonly record struct MaterialInfo(string Name, float RhaFactor, float DensityKgM3);
-
-public static class Materials
-{
-    /// <summary>
-    /// RHA-equivalent factor per mm of nominal thickness and density. Aluminium ~0.33 RHA by thickness (5083-style),
-    /// stainless a little under RHA, composites better.
-    /// </summary>
-    public static MaterialInfo Get(ArmourMaterial m) => m switch
-    {
-        ArmourMaterial.Rha => new("RHA", 1.00f, 7850f),
-        ArmourMaterial.StainlessSteel => new("Stainless steel", 0.90f, 8000f),
-        ArmourMaterial.Aluminium => new("Aluminium", 0.33f, 2700f),
-        ArmourMaterial.Titanium => new("Titanium", 0.65f, 4500f),
-        ArmourMaterial.Composite => new("Composite", 1.25f, 3200f),
-        ArmourMaterial.StructuralSteel => new("Structural steel", 0.70f, 7850f),
-        _ => new("Unknown", 1f, 7850f),
-    };
-}
-
 /// <summary>
 /// One layer of a layered armour zone, outermost first: its material, thickness, and the empty gap (m) between the back of the
 /// layer in front of it and this layer's front face. The first layer's gap is ignored (it sits on the hull surface).
@@ -70,14 +58,14 @@ public sealed record ArmourLayer(MaterialSpec Material, float ThicknessMm, float
 }
 
 /// <summary>
-/// Armour of one hull zone: a single plate of a built-in <see cref="Material"/> (the original form), a single plate of a
-/// caller-supplied <see cref="Spec"/>, or a stack of <see cref="Layers"/> (bumper, gap, main belt...). Build the last two with
-/// <see cref="Of"/> and <see cref="Layered"/>, which also fill <see cref="Material"/> (nearest preset, display only) and
-/// <see cref="ThicknessMm"/> (total metal).
+/// Armour of one hull zone: a single plate of a legacy <see cref="Material"/> (a key into the material table / database), a
+/// single plate of a caller-supplied <see cref="Spec"/> or <see cref="MaterialKey"/>, or a stack of <see cref="Layers"/> (bumper,
+/// gap, main belt...). Build the spec and layered forms with <see cref="Of(MaterialSpec, float)"/> and <see cref="Layered"/>,
+/// which set <see cref="Material"/> to <see cref="ArmourMaterial.Custom"/> and <see cref="ThicknessMm"/> to the total metal.
 /// </summary>
 public readonly record struct ZoneArmour(ArmourMaterial Material, float ThicknessMm)
 {
-    /// <summary>Caller-supplied material of a single-plate zone (null: the built-in <see cref="Material"/>).</summary>
+    /// <summary>Caller-supplied material of a single-plate zone (null: <see cref="MaterialKey"/> or the legacy <see cref="Material"/> key).</summary>
     public MaterialSpec? Spec { get; init; }
 
     /// <summary>Layers of a layered zone, outermost first (null or empty: a single plate).</summary>
@@ -86,9 +74,11 @@ public readonly record struct ZoneArmour(ArmourMaterial Material, float Thicknes
     /// <summary>True when the zone has two or more layers.</summary>
     public bool IsLayered => Layers is { Count: > 1 };
 
-    /// <summary>The zone as layers: its <see cref="Layers"/>, or one layer of its single plate.</summary>
+    /// <summary>The zone as layers: its <see cref="Layers"/>, or one layer of its single plate (a key reference for a key or legacy enum zone).</summary>
     public IReadOnlyList<ArmourLayer> EffectiveLayers =>
-        Layers is { Count: > 0 } l ? l : new[] { new ArmourLayer(MaterialSpec, ThicknessMm) };
+        Layers is { Count: > 0 } l ? l
+        : Spec is { } s && MaterialKey == null ? new[] { new ArmourLayer(s, ThicknessMm) }
+        : new[] { ArmourLayer.Ref(MaterialKey ?? LegacyMaterialKeys.KeyOf(Material), ThicknessMm) };
 
     /// <summary>
     /// Material of a single-plate zone named by key: looked up in <see cref="ShipSpec.Materials"/>, then in the
@@ -97,24 +87,24 @@ public readonly record struct ZoneArmour(ArmourMaterial Material, float Thicknes
     /// </summary>
     public string? MaterialKey { get; init; }
 
-    /// <summary>Material of the outer (or only) plate as a spec (null for a key reference that is not resolved yet).</summary>
-    public MaterialSpec MaterialSpec => Layers is { Count: > 0 } l ? l[0].Material : Spec ?? MaterialSpec.FromPreset(Material);
+    /// <summary>Material of the outer (or only) plate as a spec (null for a key or legacy enum zone that is not resolved yet).</summary>
+    public MaterialSpec? MaterialSpec => Layers is { Count: > 0 } l ? l[0].Material : Spec;
 
-    /// <summary>A single plate of <paramref name="spec"/> (a built-in preset instance gives exactly the enum form).</summary>
+    /// <summary>A single plate of <paramref name="spec"/>.</summary>
     public static ZoneArmour Of(MaterialSpec spec, float thicknessMm) =>
-        spec.BuiltInPreset is { } p ? new ZoneArmour(p, thicknessMm) : new ZoneArmour(spec.NearestPreset, thicknessMm) { Spec = spec };
+        new(ArmourMaterial.Custom, thicknessMm) { Spec = spec ?? throw new ArgumentNullException(nameof(spec)) };
 
     /// <summary>A single plate of the material with key <paramref name="materialKey"/> (resolved when the ship is built).</summary>
     public static ZoneArmour Of(string materialKey, float thicknessMm) =>
-        new(ArmourMaterial.Rha, thicknessMm) { MaterialKey = materialKey ?? throw new ArgumentNullException(nameof(materialKey)) };
+        new(ArmourMaterial.Custom, thicknessMm) { MaterialKey = materialKey ?? throw new ArgumentNullException(nameof(materialKey)) };
 
     /// <summary>A layered zone, outermost layer first. One layer is the same as <see cref="Of(MaterialSpec, float)"/>.</summary>
     public static ZoneArmour Layered(params ArmourLayer[] layers)
     {
         if (layers == null || layers.Length == 0) throw new ArgumentException("At least one layer is needed.", nameof(layers));
         if (layers.Length == 1)
-            return layers[0].Material is { } only ? Of(only, layers[0].ThicknessMm) : new ZoneArmour(ArmourMaterial.Rha, layers[0].ThicknessMm) { Layers = layers.ToArray() };
-        return new ZoneArmour(layers[0].Material?.NearestPreset ?? ArmourMaterial.Rha, layers.Sum(l => l.ThicknessMm)) { Layers = layers.ToArray() };
+            return layers[0].Material is { } only ? Of(only, layers[0].ThicknessMm) : new ZoneArmour(ArmourMaterial.Custom, layers[0].ThicknessMm) { Layers = layers.ToArray() };
+        return new ZoneArmour(ArmourMaterial.Custom, layers.Sum(l => l.ThicknessMm)) { Layers = layers.ToArray() };
     }
 }
 
@@ -155,7 +145,8 @@ public sealed record ComponentSpec(string Id, string Name, ComponentCategory Cat
     public float DensityKgM3 => VolumeM3 > 0 ? MassKg / VolumeM3 : 1000f;
 
     /// <summary>
-    /// Caller-supplied structure material of the module (null: the built-in steel-like structure). Scales how much a round
+    /// Caller-supplied structure material of the module (null: no material; absorption and fire damage are the plain module
+    /// values, factor 1, with no material lookup). Scales how much a round
     /// loses crossing it (by mass efficiency) and how fast fire and hot gas damage it (heat capacity, melting point, conductivity).
     /// </summary>
     public MaterialSpec? Material { get; init; }
@@ -184,9 +175,12 @@ public sealed record ShipSpec(
     ArmourSpec Armour,
     IReadOnlyList<ComponentSpec> Components,
     float BulkheadMm = 10f,
-    ArmourMaterial BulkheadMaterial = ArmourMaterial.StructuralSteel)
+    ArmourMaterial? BulkheadMaterial = null)
 {
-    /// <summary>Caller-supplied bulkhead material (null: the built-in <see cref="BulkheadMaterial"/>).</summary>
+    // Bulkhead material, first given wins: BulkheadMaterialKey, BulkheadSpec, BulkheadMaterial (a legacy key), then the
+    // database's DefaultBulkheadKey; none: MaterialDefaultMissingException when the ship is built.
+
+    /// <summary>Caller-supplied bulkhead material (null: <see cref="BulkheadMaterial"/>'s key, else the database's <see cref="MaterialDatabase.DefaultBulkheadKey"/>).</summary>
     public MaterialSpec? BulkheadSpec { get; init; }
 
     /// <summary>Bulkhead material named by key (<see cref="Materials"/>, then the materials database). Wins over <see cref="BulkheadSpec"/>.</summary>

@@ -1,11 +1,16 @@
 {
   "schema": 1,
-  "_comment": "DamageSim3D materials file (docs/materials.md, 'Materials file'). Maps material ids (Pulsar4X resource ids, the keys MaterialKeys.Parse understands, and DamageSim3D's own preset keys) to the numbers the solver uses. An entry wins over the derivation from a material profile; fields it leaves out are derived from the profile, field by field. Mods add or override entries by loading later files (later files win per entry and per field). This default file is the built-in presets: its numbers are exactly the original hard-coded tables. Every number is SI unless the field name says otherwise.",
+  "_comment": "DamageSim3D SAMPLE materials file for the standalone viewer, the sample ships and the tests (docs/materials.md, 'Materials file'). DamageSim3D.Core ships no materials: a host (e.g. Pulsar4X) supplies its own file or the ship's material table. Maps material ids (Pulsar4X resource ids, the keys MaterialKeys.Parse understands, and the keys of the legacy ArmourMaterial / ProjectileMaterial enums) to the numbers the solver uses. An entry wins over the derivation from a material profile; fields it leaves out are derived from the profile, field by field. Mods add or override entries by loading later files (later files win per entry and per field). Its numbers are exactly the hand-tuned tables DamageSim3D.Core used to carry. Every number is SI unless the field name says otherwise.",
+  "defaults": {
+    "_comment": "Material keys the engine uses when a ship names no bulkhead material, and when a round names no material.",
+    "bulkhead": "structural-steel",
+    "projectile": "steel"
+  },
   "materials": [
     {
       "id": "rha",
       "name": "RHA",
-      "source": "DamageSim3D built-in preset (rolled homogeneous armour). Profile: MaterialSpec.Rha. RHA factor 1 by definition. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md, 'Material table'; steel melt pressures are rough estimates).",
+      "source": "Sample material, formerly a DamageSim3D built-in preset (rolled homogeneous armour). Profile: the former MaterialSpec.Rha. RHA factor 1 by definition. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md, 'Material table'; steel melt pressures are rough estimates).",
       "profile": { "densityKgM3": 7850, "heatCapacityJKgK": 470, "thermalConductivityWmK": 40, "meltingPointK": 1773, "yieldStrengthPa": 950e6, "tensileStrengthPa": 1100e6, "hardnessBrinell": 300, "reflectivity": 0.55, "elasticity": 0.5 },
       "armour": { "class": "metal", "rhaFactor": 1.0, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1, "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
       "shock": { "name": "RHA", "c0KmS": 4.57, "s": 1.49, "barSoundSpeedKmS": 5.05, "meltOnsetGPa": 200, "meltCompleteGPa": 280, "vaporisationOnsetGPa": 0 },
@@ -14,7 +19,7 @@
     {
       "id": "stainless-steel",
       "name": "Stainless steel",
-      "source": "DamageSim3D built-in preset (the Pulsar4X hull steel, resource id stainless-steel). Profile: MaterialSpec.StainlessSteel. RHA factor 0.90: original table value. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md; melt pressures rough estimates).",
+      "source": "Sample material, formerly a DamageSim3D built-in preset (the Pulsar4X hull steel, resource id stainless-steel). Profile: the former MaterialSpec.StainlessSteel. RHA factor 0.90: original table value. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md; melt pressures rough estimates).",
       "profile": { "densityKgM3": 8000, "heatCapacityJKgK": 500, "thermalConductivityWmK": 16.3, "meltingPointK": 1673, "yieldStrengthPa": 450e6, "tensileStrengthPa": 620e6, "hardnessBrinell": 200, "reflectivity": 0.6, "elasticity": 0.5 },
       "armour": { "class": "metal", "rhaFactor": 0.9, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1, "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
       "shock": { "name": "Stainless steel", "c0KmS": 4.58, "s": 1.49, "barSoundSpeedKmS": 4.91, "meltOnsetGPa": 200, "meltCompleteGPa": 280, "vaporisationOnsetGPa": 0 },
@@ -24,7 +29,7 @@
       "id": "aluminium",
       "aliases": [ "aluminum" ],
       "name": "Aluminium",
-      "source": "DamageSim3D built-in preset (5083 / 6061-T6 class) and the ProjectileMaterial.Aluminium round. Profile: MaterialSpec.Aluminium. RHA factor 0.33: original table value. Shock row: 6061-T6 handbook Hugoniot; melt pressures ~65 / 90 GPa on release (approximate literature values, docs/hypervelocity.md). Penetrator: De Marre K 3000 and shatter speed 700 m/s are the original estimates for a soft, light penetrator.",
+      "source": "Sample material, formerly a DamageSim3D built-in preset (5083 / 6061-T6 class) and the ProjectileMaterial.Aluminium round. Profile: the former MaterialSpec.Aluminium. RHA factor 0.33: original table value. Shock row: 6061-T6 handbook Hugoniot; melt pressures ~65 / 90 GPa on release (approximate literature values, docs/hypervelocity.md). Penetrator: De Marre K 3000 and shatter speed 700 m/s are the original estimates for a soft, light penetrator.",
       "profile": { "densityKgM3": 2700, "heatCapacityJKgK": 900, "thermalConductivityWmK": 167, "meltingPointK": 925, "yieldStrengthPa": 276e6, "tensileStrengthPa": 310e6, "hardnessBrinell": 95, "reflectivity": 0.9, "elasticity": 0.5 },
       "armour": { "class": "metal", "rhaFactor": 0.33, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1, "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
       "shock": { "name": "Aluminium 6061-T6", "c0KmS": 5.35, "s": 1.34, "barSoundSpeedKmS": 5.06, "meltOnsetGPa": 65, "meltCompleteGPa": 90, "vaporisationOnsetGPa": 0 },
@@ -34,7 +39,7 @@
     {
       "id": "titanium",
       "name": "Titanium",
-      "source": "DamageSim3D built-in preset (Ti-6Al-4V). Profile: MaterialSpec.Titanium. RHA factor 0.65: original table value. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md; melt pressures rough estimates).",
+      "source": "Sample material, formerly a DamageSim3D built-in preset (Ti-6Al-4V). Profile: the former MaterialSpec.Titanium. RHA factor 0.65: original table value. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md; melt pressures rough estimates).",
       "profile": { "densityKgM3": 4500, "heatCapacityJKgK": 526, "thermalConductivityWmK": 6.7, "meltingPointK": 1878, "yieldStrengthPa": 880e6, "tensileStrengthPa": 950e6, "hardnessBrinell": 334, "reflectivity": 0.55, "elasticity": 0.5 },
       "armour": { "class": "metal", "rhaFactor": 0.65, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1, "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
       "shock": { "name": "Titanium 6Al-4V", "c0KmS": 5.0, "s": 1.1, "barSoundSpeedKmS": 5.03, "meltOnsetGPa": 120, "meltCompleteGPa": 180, "vaporisationOnsetGPa": 0 },
@@ -43,7 +48,7 @@
     {
       "id": "composite",
       "name": "Composite",
-      "source": "DamageSim3D built-in preset: notional composite armour (a prototype value, not a physical material). Profile: MaterialSpec.Composite. RHA factor 1.25 and the shock row are notional (docs/hypervelocity.md).",
+      "source": "Sample material, formerly a DamageSim3D built-in preset: notional composite armour (a prototype value, not a physical material). Profile: the former MaterialSpec.Composite. RHA factor 1.25 and the shock row are notional (docs/hypervelocity.md).",
       "profile": { "densityKgM3": 3200, "heatCapacityJKgK": 1000, "thermalConductivityWmK": 5, "meltingPointK": 1500, "yieldStrengthPa": 600e6, "tensileStrengthPa": 700e6, "hardnessBrinell": 300, "reflectivity": 0.3, "elasticity": 0.5 },
       "armour": { "class": "ceramic", "rhaFactor": 1.25, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1, "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
       "shock": { "name": "Composite (notional)", "c0KmS": 4.0, "s": 1.5, "barSoundSpeedKmS": 4.5, "meltOnsetGPa": 60, "meltCompleteGPa": 100, "vaporisationOnsetGPa": 0 },
@@ -53,7 +58,7 @@
       "id": "structural-steel",
       "aliases": [ "steel", "iron" ],
       "name": "Structural steel",
-      "source": "DamageSim3D built-in preset (mild / structural steel: bulkheads, the Pulsar4X resource 'steel') and the ProjectileMaterial.Steel round. Profile: MaterialSpec.StructuralSteel. RHA factor 0.70: original table value. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md; the same row as the steel projectile; melt pressures rough estimates). Penetrator: De Marre K 2400 and shatter speed 950 m/s are the original steel AP values; steel AP normalises a few degrees towards the plate normal.",
+      "source": "Sample material, formerly a DamageSim3D built-in preset (mild / structural steel: bulkheads, the Pulsar4X resource 'steel') and the ProjectileMaterial.Steel round. Profile: the former MaterialSpec.StructuralSteel. RHA factor 0.70: original table value. Shock row: the original HypervelocityMaterials table (docs/hypervelocity.md; the same row as the steel projectile; melt pressures rough estimates). Penetrator: De Marre K 2400 and shatter speed 950 m/s are the original steel AP values; steel AP normalises a few degrees towards the plate normal.",
       "profile": { "densityKgM3": 7850, "heatCapacityJKgK": 486, "thermalConductivityWmK": 50, "meltingPointK": 1723, "yieldStrengthPa": 250e6, "tensileStrengthPa": 400e6, "hardnessBrinell": 120, "reflectivity": 0.55, "elasticity": 0.5 },
       "armour": { "class": "metal", "rhaFactor": 0.7, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1, "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
       "shock": { "name": "Structural steel", "c0KmS": 4.57, "s": 1.49, "barSoundSpeedKmS": 5.05, "meltOnsetGPa": 200, "meltCompleteGPa": 280, "vaporisationOnsetGPa": 0 },

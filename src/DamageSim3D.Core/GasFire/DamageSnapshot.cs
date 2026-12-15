@@ -52,8 +52,8 @@ public static class DamageSnapshot
     /// vertices, and the ship's material table sorted by key. A resolved material's hash covers the canonical content of the
     /// materials-file entry it used and every resolved or derived number (<see cref="MaterialSpec.ContentHash"/>), so a
     /// snapshot does not load with a materials file or mod that changes an entry the ship uses. A snapshot only loads into a
-    /// model with the same fingerprint. Ships built only from built-in presets hash exactly as before caller-supplied
-    /// materials existed.
+    /// model with the same fingerprint. Plates whose material numbers are exactly an old built-in table's (the viewer's sample
+    /// file gives them) hash as the enum only (<see cref="Plate.LegacyFingerprint"/>), so such ships hash exactly as before.
     /// </summary>
     public static ulong ModelFingerprint(ShipModel ship)
     {
@@ -64,8 +64,9 @@ public static class DamageSnapshot
         foreach (var p in ship.Plates)
         {
             h.Add(p.A); h.Add(p.B); h.Add(p.C); h.Add((int)p.Kind); h.Add((int)p.Zone); h.Add((int)p.Material); h.Add(p.ThicknessMm);
-            // Caller-supplied material data and layering only when present, so preset-only ships keep their fingerprint.
-            if (p.CustomMaterial != null) { h.Add("mat"); h.Add(unchecked((long)p.CustomMaterial.ContentHash())); }
+            // The material's data, except for a plate whose numbers are exactly an old built-in table's (LegacyFingerprints):
+            // that plate hashes as the enum only, as before Core dropped its built-in materials, so old snapshots still load.
+            if (p.CustomMaterial != null && !p.LegacyFingerprint) { h.Add("mat"); h.Add(unchecked((long)p.CustomMaterial.ContentHash())); }
             if (p.LayerIndex != 0 || p.SpacedOuterLayer) { h.Add("layer"); h.Add(p.LayerIndex); h.Add(p.SpacedOuterLayer ? 1 : 0); }
         }
         h.Add(ship.Modules.Count);

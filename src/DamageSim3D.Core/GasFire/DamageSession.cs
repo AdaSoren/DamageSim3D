@@ -48,15 +48,15 @@ public sealed class DamageSession
     }
 
     /// <summary>
-    /// Builds the ship from <paramref name="spec"/> with its materials resolved through <paramref name="materials"/> (null: the
-    /// built-in <see cref="MaterialDatabase.Default"/> file) and starts a session on it. Projectiles fired at it that name a
-    /// material (<see cref="ProjectileSpec.MaterialKey"/>, <see cref="ProjectileSpec.CustomMaterial"/>) are resolved through
+    /// Builds the ship from <paramref name="spec"/> with its materials resolved through <paramref name="materials"/> (required;
+    /// <see cref="MaterialDatabase.Empty"/> when the ship's own table holds everything) and starts a session on it. Projectiles
+    /// fired at it are resolved through
     /// the same table and database. For snapshots, rebuild the same way and use
     /// <see cref="TryLoadSnapshot(ShipModel, ReadOnlySpan{byte}, GasFireConfig?, out DamageSession?, out string)"/>.
     /// </summary>
-    public static DamageSession Create(ShipSpec spec, MaterialDatabase? materials = null, bool adaptive = true, GasFireConfig? config = null,
+    public static DamageSession Create(ShipSpec spec, MaterialDatabase materials, bool adaptive = true, GasFireConfig? config = null,
         double gameTimeS = 0) =>
-        new(ShipLayout3DBuilder.Build(spec, materials ?? MaterialDatabase.Default), adaptive, config, gameTimeS);
+        new(ShipLayout3DBuilder.Build(spec, materials ?? throw new ArgumentNullException(nameof(materials))), adaptive, config, gameTimeS);
 
     /// <summary>Starts the session's game clock at <paramref name="gameTimeS"/> (the time the ship was last intact).</summary>
     public DamageSession(ShipModel ship, bool adaptive, GasFireConfig? config, double gameTimeS) : this(ship, adaptive, config)

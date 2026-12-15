@@ -18,8 +18,6 @@ public enum MaterialRole : byte
 /// <summary>Where the numbers of a resolved material came from.</summary>
 public enum MaterialSource : byte
 {
-    /// <summary>A built-in preset's fixed tables (no entry in the database, or no database).</summary>
-    BuiltIn,
     /// <summary>Every number this role uses came from a materials file entry.</summary>
     File,
     /// <summary>An entry exists, but some numbers this role uses are not in it and were derived from the profile (logged).</summary>
@@ -29,9 +27,8 @@ public enum MaterialSource : byte
 }
 
 /// <summary>
-/// The material of a projectile as the solver uses it. The built-in rounds (<see cref="ProjectileMaterial"/>) have fixed
-/// rows (<see cref="Of(ProjectileMaterial)"/>); a caller material gets them from its materials-file entry or derives them
-/// (docs/materials.md, "Projectile materials").
+/// The material of a projectile as the solver uses it: from the round material's materials-file entry where it has one,
+/// derived from its profile elsewhere (docs/materials.md, "Projectile materials").
 /// </summary>
 /// <param name="DensityKgM3">Penetrator density (De Marre hydrodynamic cap, erosion, debris density).</param>
 /// <param name="DeMarreK">De Marre K of the penetrator (lower = better).</param>
@@ -44,25 +41,24 @@ public sealed record ProjectileMaterialData(string Name, float DensityKgM3, floa
 {
     public bool HasFastRicochetWindow => FastRicochetMaxDeg > FastRicochetMinDeg && FastRicochetMinDeg > 0f;
 
-    private static readonly ProjectileMaterialData SteelRow = new("Steel", 7850f, 2400f, 950f, true, 0f, 0f, HypervelocityMaterials.Of(ProjectileMaterial.Steel));
-    private static readonly ProjectileMaterialData TungstenRow = new("Tungsten", 17500f, 1900f, 2200f, false, 78f, 86f, HypervelocityMaterials.Of(ProjectileMaterial.Tungsten));
-    private static readonly ProjectileMaterialData AluminiumRow = new("Aluminium", 2700f, 3000f, 700f, false, 0f, 0f, HypervelocityMaterials.Of(ProjectileMaterial.Aluminium));
+    /// <summary>The material key a <see cref="ProjectileMaterial"/> stands for ("steel", "tungsten", "aluminium"; <see cref="LegacyMaterialKeys.KeyOf(ProjectileMaterial)"/>).</summary>
+    public static string DefaultKey(ProjectileMaterial m) => LegacyMaterialKeys.KeyOf(m);
+}
 
-    /// <summary>The fixed row of a built-in round (the numbers <see cref="ProjectileSpec"/> always used).</summary>
-    public static ProjectileMaterialData Of(ProjectileMaterial m) => m switch
-    {
-        ProjectileMaterial.Tungsten => TungstenRow,
-        ProjectileMaterial.Aluminium => AluminiumRow,
-        _ => SteelRow,
-    };
+/// <summary>
+/// A material the engine needs has not been given and the database names no default for it (for example the bulkhead
+/// material of a ship, or the material of a round that names none). <see cref="Setting"/> is "bulkhead" or "projectile".
+/// </summary>
+public sealed class MaterialDefaultMissingException : InvalidOperationException
+{
+    public string Setting { get; }
+    public string Where { get; }
 
-    /// <summary>The materials-file id of a built-in round in <see cref="MaterialDatabase.Default"/> ("steel", "tungsten", "aluminium").</summary>
-    public static string DefaultKey(ProjectileMaterial m) => m switch
+    public MaterialDefaultMissingException(string setting, string where, string message) : base(message)
     {
-        ProjectileMaterial.Tungsten => "tungsten",
-        ProjectileMaterial.Aluminium => "aluminium",
-        _ => "steel",
-    };
+        Setting = setting;
+        Where = where;
+    }
 }
 
 /// <summary>A material referred to by key that neither the ship's material table nor the materials database knows.</summary>
@@ -274,7 +270,7 @@ public sealed class ResolvedMaterial : IEquatable<ResolvedMaterial>
         float massEff = e.Has("armour.rhaFactor")
             ? Math.Clamp(rf * 7850f / rho, (float)MaterialConstants.MinMassEfficiency, (float)MaterialConstants.MaxMassEfficiency)
             : d.MassEfficiency;
-        var final = new DerivedMaterial(name, false, cls ?? d.Class, rf, rho, hv,
+        var final = new DerivedMaterial(name, cls ?? d.Class, rf, rho, hv,
             F("armour.brittleness", d.Brittleness), F("armour.multiHitLossPerHit", d.MultiHitLossPerHit), F("armour.multiHitFloor", d.MultiHitFloor),
             F("armour.shatterSpeedScale", d.ShatterSpeedScale), F("armour.ricochetShiftDeg", d.RicochetShiftDeg),
             F("armour.spallCountScale", d.SpallCountScale), F("armour.spallPenetrationScale", d.SpallPenetrationScale), massEff,
@@ -304,14 +300,13 @@ public sealed class ResolvedMaterial : IEquatable<ResolvedMaterial>
 public sealed record MaterialUse(string Key, MaterialRole Role, MaterialSource Source, string? EntryId, MaterialMatch Match,
     IReadOnlyList<string> DerivedFields, string Where)
 {
-    /// <summary>True when any number this role uses was derived rather than read from a file entry (or a built-in table).</summary>
+    /// <summary>True when any number this role uses was derived rather than read from a file entry.</summary>
     public bool FellBack => Source is MaterialSource.Derived or MaterialSource.FileAndDerived;
 
     private string At => Where.Length > 0 ? $"{Role}, {Where}" : $"{Role}";
 
     public override string ToString() => Source switch
     {
-        MaterialSource.BuiltIn => $"material '{Key}' ({At}): built-in preset tables",
         MaterialSource.File => $"material '{Key}' ({At}): materials file entry '{EntryId}' ({Match})",
         MaterialSource.FileAndDerived =>
             $"material '{Key}' ({At}): entry '{EntryId}' ({Match}); derived from the profile because the entry does not give them: {string.Join(", ", DerivedFields)}",
@@ -417,26 +412,24 @@ internal sealed class MaterialResolver
             return p with { CustomMaterial = Resolve(cm, MaterialRole.Projectile, where) };
         }
         if (p.MaterialKey is { } key) return p with { CustomMaterial = ResolveKey(key, MaterialRole.Projectile, where) };
-        return p;
+        if (p.Material is { } m)
+            return p with { CustomMaterial = ResolveKey(LegacyMaterialKeys.KeyOf(m), MaterialRole.Projectile, $"{where} (ProjectileMaterial.{m})") };
+        string dk = Database.DefaultProjectileKey ?? throw new MaterialDefaultMissingException("projectile", where,
+            $"Projectile '{p.Name}' names no material (CustomMaterial, MaterialKey and Material are all unset) and the materials database " +
+            $"({(Database.IsEmpty ? "no entries" : string.Join(", ", Database.Files))}) sets no default projectile material. Give the round a " +
+            "MaterialKey or CustomMaterial, or set a default: MaterialDatabase.WithDefaultKeys(projectileKey: \"...\") or " +
+            "\"defaults\": { \"projectile\": \"...\" } in a materials file.");
+        return p with { CustomMaterial = ResolveKey(dk, MaterialRole.Projectile, $"{where} (database default projectile)") };
     }
 
     private MaterialSpec Core(MaterialSpec? caller, string key, MaterialRole role)
     {
-        if (Database.IsEmpty) return caller!; // no database: the spec as given (derived on use, presets fixed)
+        if (Database.IsEmpty) return caller!; // no database entries: the spec as given (derived on use)
         var raw = caller is { Resolution: not null } ? caller with { Resolution = null } : caller;
         var entry = Database.Find(raw?.Key is { Length: > 0 } k ? k : key, out var match);
-        if (entry == null)
-        {
-            if (raw!.BuiltInPreset != null && role != MaterialRole.Projectile) return raw;
-            return raw with { Resolution = ResolvedMaterial.Derive(raw, key) };
-        }
+        if (entry == null) return raw! with { Resolution = ResolvedMaterial.Derive(raw!, key) };
         var merged = ResolvedMaterial.Merge(raw, key, entry);
-        var res = ResolvedMaterial.FromEntry(merged, key, entry, match);
-        var preset = raw?.BuiltInPreset != null ? raw : raw == null ? MaterialSpec.Presets.FirstOrDefault(p => p.Equals(merged)) : null;
-        if (preset != null && role != MaterialRole.Projectile && merged.Equals(preset)
-            && (res.Material with { IsBuiltIn = true }).Equals(MaterialDerivation.OfPreset(preset.BuiltInPreset!.Value)))
-            return preset; // the entry gives exactly the built-in numbers: keep the preset (same plates, same fingerprints)
-        return merged with { Resolution = res };
+        return merged with { Resolution = ResolvedMaterial.FromEntry(merged, key, entry, match) };
     }
 
     private void Record(MaterialSpec resolved, string key, MaterialRole role, string where)
@@ -446,15 +439,6 @@ internal sealed class MaterialResolver
         if (resolved.Resolution is { } r)
             use = new MaterialUse(key, role, r.SourceFor(role), r.Entry?.Id, r.Match,
                 r.Entry == null ? ResolvedMaterial.FieldsOf(role).ToArray() : r.DerivedFieldsFor(role), where);
-        else if (resolved.IsBuiltIn)
-        {
-            MaterialEntry? e = null;
-            var m = MaterialMatch.None;
-            if (!Database.IsEmpty) e = Database.Find(resolved.Key, out m);
-            use = e != null
-                ? new MaterialUse(key, role, MaterialSource.File, e.Id, m, Array.Empty<string>(), where)
-                : new MaterialUse(key, role, MaterialSource.BuiltIn, null, MaterialMatch.None, Array.Empty<string>(), where);
-        }
         else
             use = new MaterialUse(key, role, MaterialSource.Derived, null, MaterialMatch.None, ResolvedMaterial.FieldsOf(role).ToArray(), where);
         _uses.Add(use);

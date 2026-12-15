@@ -50,19 +50,21 @@ public static class ShipLayout3DBuilder
     private const float ModuleGap = 0.10f;
 
     /// <summary>
-    /// Builds the ship with no materials database: caller-supplied materials are derived from their profiles and the built-in
-    /// presets keep their fixed tables (exactly the behaviour before the materials file). Material keys are looked up in
-    /// <see cref="ShipSpec.Materials"/> only. Use <see cref="Build(ShipSpec, MaterialDatabase)"/> (or
-    /// <see cref="DamageSim3D.Core.GasFire.DamageSession.Create"/>) to resolve materials through a materials file.
+    /// <see cref="Build(ShipSpec, MaterialDatabase)"/> with <see cref="MaterialDatabase.Empty"/>: every material comes from the
+    /// spec itself (specs on zones, layers and modules, keys into <see cref="ShipSpec.Materials"/>) and is derived from its
+    /// profile. Legacy enum materials and the bulkhead need table keys ("rha", "structural-steel", ...) or
+    /// <see cref="ShipSpec.BulkheadMaterialKey"/> / <see cref="ShipSpec.BulkheadSpec"/>.
     /// </summary>
     public static ShipModel Build(ShipSpec spec) => Build(spec, MaterialDatabase.Empty);
 
     /// <summary>
     /// Builds the ship with every material resolved through <paramref name="materials"/> (docs/materials.md, "Resolution"):
-    /// material keys are looked up in <see cref="ShipSpec.Materials"/>, then in the database; every material (built-in presets
-    /// included) uses its database entry where there is one and the profile derivation elsewhere. A preset whose entry gives
-    /// exactly its original numbers (the default file) stays the preset, so preset ships are identical to
-    /// <see cref="Build(ShipSpec)"/>. <see cref="ShipModel.Spec"/> is the resolved spec; <see cref="ShipModel.MaterialReport"/>
+    /// material keys are looked up in <see cref="ShipSpec.Materials"/>, then in the database; every material
+    /// uses its database entry where there is one and the profile derivation elsewhere. A legacy
+    /// <see cref="ArmourMaterial"/> is its key (<see cref="LegacyMaterialKeys"/>); the bulkhead material is, first given wins,
+    /// <see cref="ShipSpec.BulkheadMaterialKey"/>, <see cref="ShipSpec.BulkheadSpec"/>, <see cref="ShipSpec.BulkheadMaterial"/>,
+    /// <see cref="MaterialDatabase.DefaultBulkheadKey"/> (none: <see cref="MaterialDefaultMissingException"/>); an unknown key
+    /// throws <see cref="MaterialKeyNotFoundException"/>. <see cref="ShipModel.Spec"/> is the resolved spec; <see cref="ShipModel.MaterialReport"/>
     /// lists which entry each material used and every fallback (also sent to the database's log sink).
     /// </summary>
     public static ShipModel Build(ShipSpec spec, MaterialDatabase materials)
@@ -77,7 +79,6 @@ public static class ShipLayout3DBuilder
     /// <summary>The spec with every material key and spec resolved (unchanged parts are kept as they are).</summary>
     private static ShipSpec ResolveMaterials(ShipSpec spec, MaterialResolver r)
     {
-        bool db = !r.Database.IsEmpty;
         MaterialSpec One(MaterialSpec m, MaterialRole role, string where) => r.Resolve(m, role, where);
 
         ZoneArmour Zone(ZoneArmour z, ArmourZone which)
@@ -106,10 +107,8 @@ public static class ShipLayout3DBuilder
                 var m = One(s, MaterialRole.Armour, where);
                 return ReferenceEquals(m, s) ? z : ZoneArmour.Of(m, z.ThicknessMm);
             }
-            if (!db) return z;
-            var preset = MaterialSpec.FromPreset(z.Material);
-            var pm = One(preset, MaterialRole.Armour, where);
-            return ReferenceEquals(pm, preset) ? z : ZoneArmour.Of(pm, z.ThicknessMm);
+            return ZoneArmour.Of(r.ResolveKey(LegacyMaterialKeys.KeyOf(z.Material), MaterialRole.Armour, $"{where} (ArmourMaterial.{z.Material})"),
+                z.ThicknessMm);
         }
 
         var a = spec.Armour;
@@ -117,16 +116,15 @@ public static class ShipLayout3DBuilder
             Zone(a.Ventral, ArmourZone.Ventral), Zone(a.Stern, ArmourZone.Stern));
         if (armour == a) armour = a;
 
-        MaterialSpec? bulkhead = spec.BulkheadMaterialKey is { } bk ? r.ResolveKey(bk, MaterialRole.Armour, "bulkheads")
+        MaterialSpec bulkhead = spec.BulkheadMaterialKey is { } bk ? r.ResolveKey(bk, MaterialRole.Armour, "bulkheads")
             : spec.BulkheadSpec is { } bs ? One(bs, MaterialRole.Armour, "bulkheads")
-            : db ? One(MaterialSpec.FromPreset(spec.BulkheadMaterial), MaterialRole.Armour, "bulkheads") : null;
-        if (bulkhead != null && bulkhead.IsBuiltIn && spec.BulkheadSpec == null && spec.BulkheadMaterialKey == null) bulkhead = null; // the enum as before
-        if (bulkhead != null && bulkhead.BuiltInPreset is { } bp && (spec.BulkheadSpec != null || spec.BulkheadMaterialKey != null))
-        {
-            // A preset named by spec or key: the enum form (identical to BulkheadMaterial = preset).
-            spec = spec with { BulkheadMaterial = bp };
-            bulkhead = null;
-        }
+            : spec.BulkheadMaterial is { } bm ? r.ResolveKey(LegacyMaterialKeys.KeyOf(bm), MaterialRole.Armour, $"bulkheads (ArmourMaterial.{bm})")
+            : r.Database.DefaultBulkheadKey is { } dk ? r.ResolveKey(dk, MaterialRole.Armour, "bulkheads (database default)")
+            : throw new MaterialDefaultMissingException("bulkhead", "bulkheads",
+                $"Ship '{spec.Id}' sets no bulkhead material (BulkheadMaterialKey, BulkheadSpec and BulkheadMaterial are all unset) and the " +
+                $"materials database ({(r.Database.IsEmpty ? "no entries" : string.Join(", ", r.Database.Files))}) sets no default bulkhead material. " +
+                "Set ShipSpec.BulkheadMaterialKey (a key of ShipSpec.Materials or of the database) or BulkheadSpec, or a database default: " +
+                "MaterialDatabase.WithDefaultKeys(bulkheadKey: \"...\", ...) or \"defaults\": { \"bulkhead\": \"...\" } in a materials file.");
 
         var comps = new ComponentSpec[spec.Components.Count];
         bool compChanged = false;
@@ -219,9 +217,9 @@ public static class ShipLayout3DBuilder
             }
             else
             {
-                var p = new Plate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, arm.Material, arm.ThicknessMm, $"{zone} {face}");
-                var custom = arm.Layers is { Count: 1 } one ? one[0].Material : arm.Spec;
-                if (custom != null) p = MakePlate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, custom,
+                var custom = (arm.Layers is { Count: 1 } one ? one[0].Material : arm.Spec)
+                             ?? throw new InvalidOperationException($"zone {zone}: material not resolved (build the ship with ShipLayout3DBuilder.Build)");
+                var p = MakePlate(plates.Count, va, vb, vc, n, PlateKind.Hull, zone, custom,
                     arm.Layers is { Count: 1 } l1 ? l1[0].ThicknessMm : arm.ThicknessMm, $"{zone} {face}");
                 plates.Add(p);
             }
@@ -239,10 +237,8 @@ public static class ShipLayout3DBuilder
             for (int i = 0; i < P; i++)
             {
                 var a = centre; var b = ring[i]; var c = ring[(i + 1) % P];
-                plates.Add(spec.BulkheadSpec is { } bs
-                    ? MakePlate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Bulkhead, ArmourZone.Broadside, bs, spec.BulkheadMm, bulkheadNames[k])
-                    : new Plate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Bulkhead, ArmourZone.Broadside,
-                        spec.BulkheadMaterial, spec.BulkheadMm, bulkheadNames[k]));
+                plates.Add(MakePlate(plates.Count, a, b, c, Vector3.UnitX, PlateKind.Bulkhead, ArmourZone.Broadside,
+                    spec.BulkheadSpec ?? throw new InvalidOperationException("bulkhead material not resolved"), spec.BulkheadMm, bulkheadNames[k]));
             }
         }
 
@@ -266,14 +262,21 @@ public static class ShipLayout3DBuilder
     }
 
     /// <summary>
-    /// A plate of <paramref name="material"/>: a built-in preset instance gives the plain enum plate; any other spec is kept as
-    /// <see cref="Plate.CustomMaterial"/> with its nearest preset as the display enum.
+    /// A plate of <paramref name="material"/> (<see cref="Plate.CustomMaterial"/>). A material whose numbers are exactly those of
+    /// an old built-in table (<see cref="LegacyFingerprints.ArmourOf"/>) gets that enum and <see cref="Plate.LegacyFingerprint"/>,
+    /// so it keeps its old fingerprint; any other gets <see cref="ArmourMaterial.Custom"/>.
     /// </summary>
     public static Plate MakePlate(int index, Vector3 a, Vector3 b, Vector3 c, Vector3 normal, PlateKind kind, ArmourZone zone,
-        MaterialSpec material, float thicknessMm, string name) =>
-        material.BuiltInPreset is { } preset
-            ? new Plate(index, a, b, c, normal, kind, zone, preset, thicknessMm, name)
-            : new Plate(index, a, b, c, normal, kind, zone, material.NearestPreset, thicknessMm, name) { CustomMaterial = material };
+        MaterialSpec material, float thicknessMm, string name)
+    {
+        ArgumentNullException.ThrowIfNull(material);
+        var legacy = LegacyFingerprints.ArmourOf(material);
+        return new Plate(index, a, b, c, normal, kind, zone, legacy ?? ArmourMaterial.Custom, thicknessMm, name)
+        {
+            CustomMaterial = material,
+            LegacyFingerprint = legacy != null,
+        };
+    }
 
     /// <summary>Area of the unit octagon profile (half-beam = half-height = 1).</summary>
     public const float UnitProfileArea = 3.52f;

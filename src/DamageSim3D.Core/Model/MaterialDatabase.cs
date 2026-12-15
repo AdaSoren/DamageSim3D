@@ -228,9 +228,13 @@ public enum MaterialMatch : byte
 /// The materials file(s): material id → the numbers the solver uses, read from JSON (docs/materials.md, "Materials file").
 /// An entry wins over the derivation from a caller's <see cref="MaterialSpec"/>; fields it leaves out are derived, field by
 /// field, and every fallback is recorded (<see cref="ShipModel.MaterialReport"/>) and sent to the log sink
-/// (<see cref="WithLog"/>). <see cref="Default"/> is the built-in file (the original preset tables, embedded in the
-/// assembly and also copied beside it as Data/materials.json). Mods load more files on top with <see cref="Overlay"/> or
-/// <see cref="LoadWithMods"/>: later files win per entry and per field.
+/// (<see cref="WithLog"/>). DamageSim3D.Core ships no materials file and no built-in materials: the caller loads its own
+/// (the standalone viewer's sample file is src/DamageSim3D.Viewer/Data/materials.json) or starts from <see cref="Empty"/>
+/// and supplies every material in the ship's <see cref="ShipSpec.Materials"/> table. Mods load more files on top with
+/// <see cref="Overlay"/> or <see cref="LoadWithMods"/>: later files win per entry and per field.
+/// <para>Default keys (<see cref="DefaultBulkheadKey"/>, <see cref="DefaultProjectileKey"/>) name the material the engine uses
+/// when a ship or a round names none; set them with <see cref="WithDefaultKeys"/> or a file's top-level "defaults" object.
+/// Unset and needed: <see cref="MaterialDefaultMissingException"/>.</para>
 /// <para>Immutable and thread-safe. Parsing is culture-invariant (System.Text.Json) and the result does not depend on entry,
 /// field or file whitespace order.</para>
 /// </summary>
@@ -238,9 +242,6 @@ public sealed class MaterialDatabase
 {
     /// <summary>The only "schema" value this build reads.</summary>
     public const int SchemaVersion = 1;
-    /// <summary>File name of the default file (embedded and in Data/ beside the assembly).</summary>
-    public const string DefaultFileName = "materials.json";
-    internal const string ResourceName = "DamageSim3D.Core.Data.materials.json";
 
     private static readonly JsonDocumentOptions JsonOptions = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
 
@@ -256,11 +257,29 @@ public sealed class MaterialDatabase
     /// <summary>Where resolution notes and fallbacks are sent (null: nowhere; they are still recorded on the ship).</summary>
     public Action<MaterialLogMessage>? LogSink { get; }
 
+    /// <summary>True when there are no entries (default keys may still be set).</summary>
     public bool IsEmpty => _entries.Count == 0;
 
+    /// <summary>
+    /// Key of the bulkhead material for ships that set none (<see cref="ShipSpec.BulkheadMaterialKey"/>,
+    /// <see cref="ShipSpec.BulkheadSpec"/> and <see cref="ShipSpec.BulkheadMaterial"/> all unset). Looked up like any key: the
+    /// ship's table, then this database. Null: no default (such a ship throws <see cref="MaterialDefaultMissingException"/>).
+    /// File: <c>"defaults": { "bulkhead": "structural-steel" }</c>.
+    /// </summary>
+    public string? DefaultBulkheadKey { get; }
+
+    /// <summary>
+    /// Key of the penetrator material for rounds that name none (<see cref="ProjectileSpec.CustomMaterial"/>,
+    /// <see cref="ProjectileSpec.MaterialKey"/> and <see cref="ProjectileSpec.Material"/> all unset). Null: no default (such a
+    /// round throws <see cref="MaterialDefaultMissingException"/> when fired). File: <c>"defaults": { "projectile": "steel" }</c>.
+    /// </summary>
+    public string? DefaultProjectileKey { get; }
+
     private MaterialDatabase(SortedDictionary<string, MaterialEntry> entries, IReadOnlyList<string> files, IReadOnlyList<MaterialLogMessage> warnings,
-        Action<MaterialLogMessage>? sink)
+        Action<MaterialLogMessage>? sink, string? defaultBulkheadKey = null, string? defaultProjectileKey = null)
     {
+        DefaultBulkheadKey = defaultBulkheadKey;
+        DefaultProjectileKey = defaultProjectileKey;
         _entries = entries;
         Entries = entries.Values.ToArray();
         Files = files;
@@ -269,30 +288,21 @@ public sealed class MaterialDatabase
         _index = BuildIndex(entries);
     }
 
-    /// <summary>No entries: every caller material is derived from its profile, presets use their fixed tables (the behaviour before the materials file).</summary>
+    /// <summary>
+    /// No entries and no default keys: every material comes from the caller (the ship's <see cref="ShipSpec.Materials"/> table
+    /// or specs on zones, modules and rounds) and is derived from its profile.
+    /// </summary>
     public static MaterialDatabase Empty { get; } = new(new SortedDictionary<string, MaterialEntry>(StringComparer.Ordinal), Array.Empty<string>(),
         Array.Empty<MaterialLogMessage>(), null);
 
-    private static readonly Lazy<MaterialDatabase> DefaultLazy = new(LoadEmbedded, LazyThreadSafetyMode.ExecutionAndPublication);
+    /// <summary>
+    /// The same entries with these default keys (null clears one). <paramref name="bulkheadKey"/>: <see cref="DefaultBulkheadKey"/>;
+    /// <paramref name="projectileKey"/>: <see cref="DefaultProjectileKey"/>.
+    /// </summary>
+    public MaterialDatabase WithDefaultKeys(string? bulkheadKey, string? projectileKey) =>
+        new(_entries, Files, Warnings, LogSink, NullIfBlank(bulkheadKey), NullIfBlank(projectileKey));
 
-    /// <summary>The built-in file (embedded resource "DamageSim3D.Core.Data.materials.json"): the original preset numbers.</summary>
-    public static MaterialDatabase Default => DefaultLazy.Value;
-
-    private static MaterialDatabase LoadEmbedded()
-    {
-        using var s = typeof(MaterialDatabase).Assembly.GetManifestResourceStream(ResourceName)
-                      ?? throw new InvalidOperationException($"embedded resource {ResourceName} is missing");
-        using var r = new StreamReader(s);
-        return Parse(r.ReadToEnd(), "(built-in) " + DefaultFileName);
-    }
-
-    /// <summary>The text of the built-in file (for modders to copy).</summary>
-    public static string DefaultFileText()
-    {
-        using var s = typeof(MaterialDatabase).Assembly.GetManifestResourceStream(ResourceName)!;
-        using var r = new StreamReader(s);
-        return r.ReadToEnd();
-    }
+    private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
     // ---------------------------------------------------------------- loading
 
@@ -319,9 +329,12 @@ public sealed class MaterialDatabase
         return Merge(files.Select(Load));
     }
 
-    /// <summary><see cref="Default"/> with every *.json of <paramref name="modDirectory"/> overlaid (null or missing: just the default).</summary>
-    public static MaterialDatabase LoadWithMods(string? modDirectory) =>
-        string.IsNullOrEmpty(modDirectory) ? Default : Default.Overlay(LoadDirectory(modDirectory));
+    /// <summary>The file <paramref name="baseFile"/> with every *.json of <paramref name="modDirectory"/> overlaid (null or missing: just the base file).</summary>
+    public static MaterialDatabase LoadWithMods(string baseFile, string? modDirectory)
+    {
+        var db = Load(baseFile);
+        return string.IsNullOrEmpty(modDirectory) ? db : db.Overlay(LoadDirectory(modDirectory));
+    }
 
     /// <summary>Parses materials JSON. <paramref name="fileName"/> is used in error messages and <see cref="MaterialEntry.Files"/>.</summary>
     public static MaterialDatabase Parse(string json, string fileName = "(json)")
@@ -338,13 +351,14 @@ public sealed class MaterialDatabase
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 throw new MaterialFileException(fileName, null, null, "the top level must be an object {\"schema\": 1, \"materials\": [...]}");
-            JsonElement? schema = null, materials = null;
+            JsonElement? schema = null, materials = null, defaults = null;
             foreach (var p in root.EnumerateObject())
             {
                 switch (p.Name)
                 {
                     case "schema": schema = p.Value; break;
                     case "materials": materials = p.Value; break;
+                    case "defaults": defaults = p.Value; break;
                     default:
                         if (!p.Name.StartsWith('_'))
                             warnings.Add(new(MaterialLogLevel.Warning, $"{fileName}: unknown top-level field '{p.Name}' ignored", fileName, null, p.Name));
@@ -360,6 +374,26 @@ public sealed class MaterialDatabase
             if (materials is not { } list || list.ValueKind != JsonValueKind.Array)
                 throw new MaterialFileException(fileName, null, "materials", "missing or not an array");
 
+            string? defBulkhead = null, defProjectile = null;
+            if (defaults is { } dv)
+            {
+                if (dv.ValueKind != JsonValueKind.Object)
+                    throw new MaterialFileException(fileName, null, "defaults", "must be an object {\"bulkhead\": \"key\", \"projectile\": \"key\"}");
+                foreach (var p in dv.EnumerateObject())
+                {
+                    if (p.Name.StartsWith('_')) continue;
+                    if (p.Name is not ("bulkhead" or "projectile"))
+                    {
+                        warnings.Add(new(MaterialLogLevel.Warning, $"{fileName}: unknown field 'defaults.{p.Name}' ignored", fileName, null, "defaults." + p.Name));
+                        continue;
+                    }
+                    if (p.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(p.Value.GetString()))
+                        throw new MaterialFileException(fileName, null, "defaults." + p.Name, "must be a non-empty material key string");
+                    if (p.Name == "bulkhead") defBulkhead = p.Value.GetString()!.Trim();
+                    else defProjectile = p.Value.GetString()!.Trim();
+                }
+            }
+
             var entries = new SortedDictionary<string, MaterialEntry>(StringComparer.Ordinal);
             int index = 0;
             foreach (var e in list.EnumerateArray())
@@ -369,7 +403,7 @@ public sealed class MaterialDatabase
                     throw new MaterialFileException(fileName, entry.Id, "id", "the id is given twice in this file");
                 entries[entry.Id] = entry;
             }
-            return new MaterialDatabase(entries, new[] { fileName }, warnings, null);
+            return new MaterialDatabase(entries, new[] { fileName }, warnings, null, defBulkhead, defProjectile);
         }
     }
 
@@ -513,12 +547,14 @@ public sealed class MaterialDatabase
     /// <summary>
     /// This database with <paramref name="top"/> laid over it: an entry of <paramref name="top"/> with a new id is added; one with
     /// an existing id is merged field by field (top's fields win, a null field in top removes the field, top's "aliases" list
-    /// replaces the old one when given, top's "source" replaces the old one when given). Warnings are concatenated.
+    /// replaces the old one when given, top's "source" replaces the old one when given). Warnings are concatenated. Default
+    /// keys: top's win where it sets them.
     /// </summary>
     public MaterialDatabase Overlay(MaterialDatabase top)
     {
-        if (top.IsEmpty && top.Warnings.Count == 0) return this;
-        if (IsEmpty && Warnings.Count == 0) return top;
+        bool topBare = top.IsEmpty && top.Warnings.Count == 0 && top.DefaultBulkheadKey == null && top.DefaultProjectileKey == null;
+        if (topBare) return this;
+        if (IsEmpty && Warnings.Count == 0 && DefaultBulkheadKey == null && DefaultProjectileKey == null) return top;
         var merged = new SortedDictionary<string, MaterialEntry>(_entries, StringComparer.Ordinal);
         foreach (var t in top.Entries)
         {
@@ -529,7 +565,8 @@ public sealed class MaterialDatabase
             merged[t.Id] = new MaterialEntry(t.Id, t.HasAliasList ? t.Aliases : b.Aliases, t.HasAliasList || b.HasAliasList, t.Source ?? b.Source,
                 b.Files.Concat(t.Files).ToArray(), fields);
         }
-        return new MaterialDatabase(merged, Files.Concat(top.Files).ToArray(), Warnings.Concat(top.Warnings).ToArray(), LogSink ?? top.LogSink);
+        return new MaterialDatabase(merged, Files.Concat(top.Files).ToArray(), Warnings.Concat(top.Warnings).ToArray(), LogSink ?? top.LogSink,
+            top.DefaultBulkheadKey ?? DefaultBulkheadKey, top.DefaultProjectileKey ?? DefaultProjectileKey);
     }
 
     /// <summary>The layers overlaid in order (later wins). No layers: <see cref="Empty"/>.</summary>
@@ -546,7 +583,7 @@ public sealed class MaterialDatabase
     /// </summary>
     public MaterialDatabase WithLog(Action<MaterialLogMessage>? sink)
     {
-        var db = new MaterialDatabase(_entries, Files, Warnings, sink);
+        var db = new MaterialDatabase(_entries, Files, Warnings, sink, DefaultBulkheadKey, DefaultProjectileKey);
         if (sink != null) foreach (var w in Warnings) sink(w);
         return db;
     }
@@ -618,8 +655,7 @@ public sealed class MaterialDatabase
 
     /// <summary>
     /// <paramref name="spec"/> resolved through this database for <paramref name="role"/> (docs/materials.md, "Resolution"):
-    /// the entry's numbers where it has them, the profile derivation elsewhere. A built-in preset whose entry gives exactly its
-    /// original numbers comes back as the same preset instance (except for <see cref="MaterialRole.Projectile"/>).
+    /// the entry's numbers where it has them, the profile derivation elsewhere.
     /// </summary>
     public MaterialSpec Resolve(MaterialSpec spec, MaterialRole role = MaterialRole.Armour) => new MaterialResolver(this, null).Resolve(spec, role, "");
 
@@ -628,13 +664,15 @@ public sealed class MaterialDatabase
 
     /// <summary>
     /// <paramref name="p"/> with its material resolved: <see cref="ProjectileSpec.MaterialKey"/> looked up in
-    /// <paramref name="table"/> then in this database, or <see cref="ProjectileSpec.CustomMaterial"/> resolved. An enum-only
-    /// projectile comes back unchanged.
+    /// <paramref name="table"/> then in this database, or <see cref="ProjectileSpec.CustomMaterial"/> resolved, or the key of
+    /// <see cref="ProjectileSpec.Material"/>, or <see cref="DefaultProjectileKey"/> (none of them:
+    /// <see cref="MaterialDefaultMissingException"/>).
     /// </summary>
     public ProjectileSpec Resolve(ProjectileSpec p, IReadOnlyDictionary<string, MaterialSpec>? table = null) =>
         new MaterialResolver(this, table).ResolveProjectile(p);
 
-    public override string ToString() => $"MaterialDatabase({_entries.Count} entries; {string.Join(", ", Files)})";
+    public override string ToString() => $"MaterialDatabase({_entries.Count} entries; {string.Join(", ", Files)}" +
+        (DefaultBulkheadKey != null || DefaultProjectileKey != null ? $"; defaults: bulkhead {DefaultBulkheadKey ?? "-"}, projectile {DefaultProjectileKey ?? "-"})" : ")");
 }
 
 /// <summary>64-bit FNV-1a over little-endian values (fingerprints).</summary>

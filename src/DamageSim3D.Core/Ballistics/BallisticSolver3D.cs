@@ -123,7 +123,8 @@ public sealed class BallisticSolver3D
         _replay = new HitReplay3D
         {
             Seed = shot.Seed, ProjectileName = _p.Name, Warhead = _p.Warhead, Origin = origin, Direction = dir,
-            ProjectileMaterialHash = _p.CustomMaterial?.ContentHash() ?? 0,
+            // 0 for a round whose numbers are exactly an old built-in row (shot logs from before the change compare equal).
+            ProjectileMaterialHash = _p.CustomMaterial is { } pm && LegacyFingerprints.RoundOf(pm.Projectile) == null ? pm.ContentHash() : 0,
         };
 
         if (_p.IsKinetic) SolveKinetic(origin, dir);
@@ -517,7 +518,7 @@ public sealed class BallisticSolver3D
         int nRays = Math.Clamp((int)MathF.Round(8f + 6f * MathF.Log10(1f + c.EnergyJ / 1000f)), 8, 32);
         float eRay = c.EnergyJ / nRays;
         float fragPen = MathF.Max(1f, HypervelocityModel.FragmentPerforationLimitMm(MathF.Max(c.LargestMm, 0.2f), c.DensityKgM3,
-            ArmourMaterial.Rha, c.MeanSpeed));
+            MaterialConstants.RhaReferenceShock, c.MeanSpeed));
         float delivered = 0f;
         for (int i = 0; i < nRays; i++)
         {
