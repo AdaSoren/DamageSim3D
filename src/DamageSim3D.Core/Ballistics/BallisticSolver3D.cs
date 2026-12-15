@@ -115,7 +115,7 @@ public sealed class BallisticSolver3D
     public HitReplay3D Fire(ShipModel ship, ShipDamageState state, ShotRequest shot)
     {
         long start = Stopwatch.GetTimestamp();
-        _ship = ship; _state = state; _p = shot.Projectile;
+        _ship = ship; _state = state; _p = ship.ResolveProjectile(shot.Projectile);
         _rng = new DetRng(shot.Seed);
         _detonations.Clear();
         var dir = shot.Direction;
@@ -123,6 +123,7 @@ public sealed class BallisticSolver3D
         _replay = new HitReplay3D
         {
             Seed = shot.Seed, ProjectileName = _p.Name, Warhead = _p.Warhead, Origin = origin, Direction = dir,
+            ProjectileMaterialHash = _p.CustomMaterial?.ContentHash() ?? 0,
         };
 
         if (_p.IsKinetic) SolveKinetic(origin, dir);
@@ -328,7 +329,7 @@ public sealed class BallisticSolver3D
                     // Normalisation towards the plate normal (steel AP only, a few degrees).
                     var into = imp.FromOutside ? -plate.Normal : plate.Normal;
                     if (plate.Kind == PlateKind.Bulkhead) into = Vector3.Dot(dir, plate.Normal) > 0 ? plate.Normal : -plate.Normal;
-                    if (p.Material == ProjectileMaterial.Steel && imp.AngleDeg > 0.5f)
+                    if (p.Normalises && imp.AngleDeg > 0.5f)
                     {
                         float k = MathF.Min(imp.AngleDeg, 4f) / imp.AngleDeg;
                         dir = Vector3.Normalize(Vector3.Lerp(dir, into, k));

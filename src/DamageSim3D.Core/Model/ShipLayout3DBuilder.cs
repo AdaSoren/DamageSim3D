@@ -49,7 +49,109 @@ public static class ShipLayout3DBuilder
     private const float LaneGap = 0.08f;
     private const float ModuleGap = 0.10f;
 
-    public static ShipModel Build(ShipSpec spec)
+    /// <summary>
+    /// Builds the ship with no materials database: caller-supplied materials are derived from their profiles and the built-in
+    /// presets keep their fixed tables (exactly the behaviour before the materials file). Material keys are looked up in
+    /// <see cref="ShipSpec.Materials"/> only. Use <see cref="Build(ShipSpec, MaterialDatabase)"/> (or
+    /// <see cref="DamageSim3D.Core.GasFire.DamageSession.Create"/>) to resolve materials through a materials file.
+    /// </summary>
+    public static ShipModel Build(ShipSpec spec) => Build(spec, MaterialDatabase.Empty);
+
+    /// <summary>
+    /// Builds the ship with every material resolved through <paramref name="materials"/> (docs/materials.md, "Resolution"):
+    /// material keys are looked up in <see cref="ShipSpec.Materials"/>, then in the database; every material (built-in presets
+    /// included) uses its database entry where there is one and the profile derivation elsewhere. A preset whose entry gives
+    /// exactly its original numbers (the default file) stays the preset, so preset ships are identical to
+    /// <see cref="Build(ShipSpec)"/>. <see cref="ShipModel.Spec"/> is the resolved spec; <see cref="ShipModel.MaterialReport"/>
+    /// lists which entry each material used and every fallback (also sent to the database's log sink).
+    /// </summary>
+    public static ShipModel Build(ShipSpec spec, MaterialDatabase materials)
+    {
+        ArgumentNullException.ThrowIfNull(materials);
+        var resolver = new MaterialResolver(materials, spec.Materials);
+        var model = BuildResolved(ResolveMaterials(spec, resolver));
+        model.Resolver = resolver;
+        return model;
+    }
+
+    /// <summary>The spec with every material key and spec resolved (unchanged parts are kept as they are).</summary>
+    private static ShipSpec ResolveMaterials(ShipSpec spec, MaterialResolver r)
+    {
+        bool db = !r.Database.IsEmpty;
+        MaterialSpec One(MaterialSpec m, MaterialRole role, string where) => r.Resolve(m, role, where);
+
+        ZoneArmour Zone(ZoneArmour z, ArmourZone which)
+        {
+            string where = $"zone {which}";
+            if (z.Layers is { Count: > 0 } layers)
+            {
+                var resolved = new ArmourLayer[layers.Count];
+                bool changed = false;
+                for (int i = 0; i < layers.Count; i++)
+                {
+                    var l = layers[i];
+                    string lw = $"{where} layer {i}";
+                    var m = l.MaterialKey is { } key ? r.ResolveKey(key, MaterialRole.Armour, lw)
+                        : l.Material is { } spec0 ? One(spec0, MaterialRole.Armour, lw)
+                        : throw new ArgumentException($"{lw}: an armour layer needs a Material or a MaterialKey.", nameof(spec));
+                    resolved[i] = ReferenceEquals(m, l.Material) ? l : l with { Material = m };
+                    changed |= !ReferenceEquals(resolved[i], l);
+                }
+                if (!changed) return z;
+                return resolved.Length == 1 ? ZoneArmour.Of(resolved[0].Material, resolved[0].ThicknessMm) : ZoneArmour.Layered(resolved);
+            }
+            if (z.MaterialKey is { } k) return ZoneArmour.Of(r.ResolveKey(k, MaterialRole.Armour, where), z.ThicknessMm);
+            if (z.Spec is { } s)
+            {
+                var m = One(s, MaterialRole.Armour, where);
+                return ReferenceEquals(m, s) ? z : ZoneArmour.Of(m, z.ThicknessMm);
+            }
+            if (!db) return z;
+            var preset = MaterialSpec.FromPreset(z.Material);
+            var pm = One(preset, MaterialRole.Armour, where);
+            return ReferenceEquals(pm, preset) ? z : ZoneArmour.Of(pm, z.ThicknessMm);
+        }
+
+        var a = spec.Armour;
+        var armour = new ArmourSpec(Zone(a.Bow, ArmourZone.Bow), Zone(a.Broadside, ArmourZone.Broadside), Zone(a.Dorsal, ArmourZone.Dorsal),
+            Zone(a.Ventral, ArmourZone.Ventral), Zone(a.Stern, ArmourZone.Stern));
+        if (armour == a) armour = a;
+
+        MaterialSpec? bulkhead = spec.BulkheadMaterialKey is { } bk ? r.ResolveKey(bk, MaterialRole.Armour, "bulkheads")
+            : spec.BulkheadSpec is { } bs ? One(bs, MaterialRole.Armour, "bulkheads")
+            : db ? One(MaterialSpec.FromPreset(spec.BulkheadMaterial), MaterialRole.Armour, "bulkheads") : null;
+        if (bulkhead != null && bulkhead.IsBuiltIn && spec.BulkheadSpec == null && spec.BulkheadMaterialKey == null) bulkhead = null; // the enum as before
+        if (bulkhead != null && bulkhead.BuiltInPreset is { } bp && (spec.BulkheadSpec != null || spec.BulkheadMaterialKey != null))
+        {
+            // A preset named by spec or key: the enum form (identical to BulkheadMaterial = preset).
+            spec = spec with { BulkheadMaterial = bp };
+            bulkhead = null;
+        }
+
+        var comps = new ComponentSpec[spec.Components.Count];
+        bool compChanged = false;
+        for (int i = 0; i < comps.Length; i++)
+        {
+            var c = spec.Components[i];
+            var mat = c.MaterialKey is { } mk ? r.ResolveKey(mk, MaterialRole.Structure, $"module {c.Id} structure")
+                : c.Material is { } cm ? One(cm, MaterialRole.Structure, $"module {c.Id} structure") : null;
+            var con = c.ContentsKey is { } ck ? r.ResolveKey(ck, MaterialRole.Contents, $"module {c.Id} contents")
+                : c.Contents is { } cc ? One(cc, MaterialRole.Contents, $"module {c.Id} contents") : null;
+            comps[i] = ReferenceEquals(mat, c.Material) && ReferenceEquals(con, c.Contents) ? c : c with { Material = mat, Contents = con };
+            compChanged |= !ReferenceEquals(comps[i], c);
+        }
+
+        bool bulkChanged = !ReferenceEquals(bulkhead, spec.BulkheadSpec);
+        if (ReferenceEquals(armour, a) && !compChanged && !bulkChanged) return spec;
+        return spec with
+        {
+            Armour = armour,
+            Components = compChanged ? comps : spec.Components,
+            BulkheadSpec = bulkhead,
+        };
+    }
+
+    private static ShipModel BuildResolved(ShipSpec spec)
     {
         if (spec.LengthM <= 0 || spec.BeamM <= 0 || spec.HeightM <= 0)
             throw new ArgumentException("Hull dimensions must be positive.", nameof(spec));

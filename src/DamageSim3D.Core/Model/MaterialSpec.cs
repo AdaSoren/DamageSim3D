@@ -119,8 +119,22 @@ public sealed record MaterialSpec(
         }
     }
 
-    /// <summary>Every solver parameter of this material (computed once per instance and cached).</summary>
+    /// <summary>
+    /// Every solver parameter of this material: the <see cref="Resolution"/>'s numbers when the spec was resolved through a
+    /// <see cref="MaterialDatabase"/>, else the derivation (computed once per instance and cached) or a preset's fixed tables.
+    /// </summary>
     public DerivedMaterial Derived => MaterialDerivation.Get(this);
+
+    /// <summary>
+    /// Set on specs that went through a <see cref="MaterialDatabase"/> (by <see cref="ShipLayout3DBuilder.Build(ShipSpec, MaterialDatabase)"/>,
+    /// a session or <see cref="MaterialDatabase.Resolve(MaterialSpec, MaterialRole)"/>): the entry used and every resolved number.
+    /// Null for a spec as the caller made it. A <c>with</c> copy keeps it; resolve again after changing fields. Not written by
+    /// <see cref="WriteTo"/> (resolve again after reading).
+    /// </summary>
+    public ResolvedMaterial? Resolution { get; init; }
+
+    /// <summary>The material as a penetrator: the <see cref="Resolution"/>'s numbers, else derived (docs/materials.md, "Projectile materials").</summary>
+    public ProjectileMaterialData Projectile => Resolution?.Projectile ?? MaterialDerivation.GetProjectile(this);
 
     /// <summary>
     /// Builds a spec from exactly the fields of a Pulsar4X <c>MaterialProfile</c> (same names and order), including the
@@ -136,7 +150,10 @@ public sealed record MaterialSpec(
             ReflectivityFullNm = reflectivityFullNm,
         };
 
-    /// <summary>A stable 64-bit hash of every field (for fingerprints; same fields, same hash, on every machine).</summary>
+    /// <summary>
+    /// A stable 64-bit hash of every field (for fingerprints; same fields, same hash, on every machine), and of the
+    /// <see cref="Resolution"/> when there is one.
+    /// </summary>
     public ulong ContentHash()
     {
         ulong h = 14695981039346656037UL;
@@ -146,6 +163,9 @@ public sealed record MaterialSpec(
         }
         foreach (char ch in Key ?? "") { h ^= ch; h = unchecked(h * 1099511628211UL); }
         foreach (double d in Fields()) Mix((ulong)BitConverter.DoubleToInt64Bits(d));
+        // Resolved through a materials file: the entry's canonical content and every resolved number (absent otherwise, so
+        // specs as the caller made them hash as before).
+        if (Resolution is { } r) { Mix(0x5245534F4C564544UL); Mix(r.Hash); }
         return h;
     }
 
@@ -312,6 +332,24 @@ public static class MaterialConstants
     /// <summary>Hot-gas damage threshold scale = Tm / Tm_ref, clamped.</summary>
     public const double MinHotGasThresholdScale = 0.5, MaxHotGasThresholdScale = 1.5;
 
+    // ---- projectile (penetrator) derivation, used when a projectile material has no materials-file entry
+    /// <summary>De Marre K of the reference penetrator (the built-in steel AP round).</summary>
+    public const double ProjectileReferenceDeMarreK = 2400;
+    /// <summary>Density of the reference penetrator, kg/m³.</summary>
+    public const double ProjectileReferenceDensity = 7850;
+    /// <summary>K = K_ref · (ρ_ref / ρ)^this · ...: fitted on the three built-in rounds (steel 2400, tungsten 1900, aluminium 3000; within 5 %).</summary>
+    public const double DeMarreDensityExponent = 0.25;
+    /// <summary>... · max(1, this / σ)^<see cref="SoftPenetratorExponent"/>: penetrators softer than this flow strength deform and lose (Pa).</summary>
+    public const double SoftPenetratorStrengthPa = 300e6, SoftPenetratorExponent = 0.25;
+    /// <summary>Shatter speed = this · (σ / <see cref="ProjectileReferenceFlowPa"/>)^<see cref="ShatterStrengthExponent"/> · (1 − <see cref="BrittleShatterLoss"/> · brittleness), m/s.</summary>
+    public const double ProjectileReferenceShatterMs = 950, ProjectileReferenceFlowPa = 1380e6, ShatterStrengthExponent = 0.25, BrittleShatterLoss = 0.5;
+    /// <summary>Penetrators at least this dense (kg/m³) get the heavy-metal rod's wider no-ricochet window above 2.5 km/s.</summary>
+    public const double HeavyMetalDensity = 12000;
+    /// <summary>That window, degrees from the plate normal (the built-in tungsten round's).</summary>
+    public const float FastRicochetMinDeg = 78f, FastRicochetMaxDeg = 86f;
+    /// <summary>A metal, ductile (ductility ≥ 0.5), not brittle penetrator at least this hard (HB) normalises like capped steel AP.</summary>
+    public const double NormalisingMinHardness = 150;
+
     // ---- fallbacks for missing fields (0, negative, NaN or infinite)
     public const double FallbackDensity = 7850, FallbackHeatCapacity = 500, FallbackConductivity = 20, FallbackMeltK = 1700;
     /// <summary>Yield when nothing else is known, Pa; UTS = yield / this when only yield is known (and yield = this × UTS).</summary>
@@ -322,6 +360,34 @@ public static class MaterialConstants
 public static class MaterialDerivation
 {
     private static readonly ConditionalWeakTable<MaterialSpec, DerivedMaterial> Cache = new();
+    private static readonly ConditionalWeakTable<MaterialSpec, ProjectileMaterialData> ProjectileCache = new();
+
+    /// <summary>The penetrator numbers of an unresolved spec (derived; cached per instance).</summary>
+    public static ProjectileMaterialData GetProjectile(MaterialSpec spec) =>
+        spec.Resolution?.Projectile ?? ProjectileCache.GetValue(spec, s => DeriveProjectile(s, Get(s)));
+
+    /// <summary>
+    /// Penetrator numbers from a profile and its solver numbers <paramref name="d"/> (docs/materials.md, "Projectile materials"):
+    /// K = 2400·(7850/ρ)^0.25·max(1, 300 MPa/σ)^0.25; shatter speed = 950·(σ/1380 MPa)^0.25·(1 − 0.5·brittleness) m/s;
+    /// normalises when metal, ductile, not brittle and HB ≥ 150; the 78–86° fast no-ricochet window when ρ ≥ 12000;
+    /// shock data = <paramref name="d"/>'s with the penetrator density. σ is the flow strength max(3.45 MPa·HB, yield).
+    /// </summary>
+    public static ProjectileMaterialData DeriveProjectile(MaterialSpec raw, DerivedMaterial d, double densityKgM3 = double.NaN)
+    {
+        var s = Sanitize(raw);
+        double sigma = FlowStrengthPa(s);
+        double rho = Ok(densityKgM3) ? densityKgM3 : d.DensityKgM3;
+        double k = MaterialConstants.ProjectileReferenceDeMarreK * Math.Pow(MaterialConstants.ProjectileReferenceDensity / rho, MaterialConstants.DeMarreDensityExponent)
+                   * Math.Pow(Math.Max(1, MaterialConstants.SoftPenetratorStrengthPa / sigma), MaterialConstants.SoftPenetratorExponent);
+        double shatter = MaterialConstants.ProjectileReferenceShatterMs
+                         * Math.Pow(sigma / MaterialConstants.ProjectileReferenceFlowPa, MaterialConstants.ShatterStrengthExponent)
+                         * (1 - MaterialConstants.BrittleShatterLoss * Math.Clamp(d.Brittleness, 0, 1));
+        bool normalises = d.Class == MaterialClass.Metal && Ductility(raw, s) >= 0.5 && d.Brittleness < 0.5
+                          && s.HardnessBrinell >= MaterialConstants.NormalisingMinHardness;
+        bool heavy = rho >= MaterialConstants.HeavyMetalDensity;
+        return new ProjectileMaterialData(d.Name, F(rho), F(k), F(shatter), normalises, heavy ? MaterialConstants.FastRicochetMinDeg : 0f,
+            heavy ? MaterialConstants.FastRicochetMaxDeg : 0f, d.Hypervelocity with { DensityKgM3 = F(rho) });
+    }
     private static readonly DerivedMaterial[] BuiltIn = BuildBuiltIns();
 
     /// <summary>The solver numbers of a built-in preset: exactly the original tables.</summary>
@@ -330,6 +396,7 @@ public static class MaterialDerivation
     /// <summary>The solver numbers of a spec (cached per instance).</summary>
     public static DerivedMaterial Get(MaterialSpec spec)
     {
+        if (spec.Resolution is { } r) return r.Material;
         if (spec.BuiltInPreset is { } p) return BuiltIn[(int)p];
         return Cache.GetValue(spec, Derive);
     }
@@ -435,7 +502,13 @@ public static class MaterialDerivation
     private static float F(double x) => (float)x;
 
     /// <summary>Derives every solver number of a caller-supplied spec. Pure; never returns NaN or infinity.</summary>
-    public static DerivedMaterial Derive(MaterialSpec raw)
+    public static DerivedMaterial Derive(MaterialSpec raw) => Derive(raw, null, double.NaN, double.NaN);
+
+    /// <summary>
+    /// <see cref="Derive(MaterialSpec)"/> with a material class and Hugoniot C0 (km/s) / slope from a materials-file entry
+    /// (null / NaN: not given), so the derived melt pressures use the entry's shock data.
+    /// </summary>
+    internal static DerivedMaterial Derive(MaterialSpec raw, MaterialClass? classOverride, double c0KmSOverride, double slopeOverride)
     {
         var s = Sanitize(raw);
         var rhaRef = MaterialSpec.Rha;
@@ -459,10 +532,10 @@ public static class MaterialDerivation
         double spallPen = Math.Clamp(Math.Sqrt(rho / rhoRef), MaterialConstants.MinSpallPenetrationScale, MaterialConstants.MaxSpallPenetrationScale);
 
         // Shock data.
-        var cls = ClassOf(s);
+        var cls = classOverride ?? ClassOf(s);
         var generic = cls switch { MaterialClass.Ceramic => MaterialConstants.CeramicShock, MaterialClass.Polymer => MaterialConstants.PolymerShock, _ => MaterialConstants.MetalShock };
-        double c0 = Ok(raw.BulkSoundSpeedMs) ? raw.BulkSoundSpeedMs / 1000 : generic.C0;
-        double slope = Ok(raw.HugoniotSlope) ? raw.HugoniotSlope : generic.S;
+        double c0 = Ok(c0KmSOverride) ? c0KmSOverride : Ok(raw.BulkSoundSpeedMs) ? raw.BulkSoundSpeedMs / 1000 : generic.C0;
+        double slope = Ok(slopeOverride) ? slopeOverride : Ok(raw.HugoniotSlope) ? raw.HugoniotSlope : generic.S;
         double bar = Ok(raw.YoungsModulusPa) ? Math.Sqrt(raw.YoungsModulusPa / rho) / 1000 : generic.Bar;
         double heatToMelt = s.HeatCapacityJKgK * Math.Max(s.MeltingPointK - MaterialConstants.AmbientK, 1);
         double lf = Ok(raw.LatentHeatFusionJKg) ? raw.LatentHeatFusionJKg : MaterialConstants.LatentFusionFallbackRatio * heatToMelt;

@@ -56,7 +56,18 @@ public static class Materials
 /// One layer of a layered armour zone, outermost first: its material, thickness, and the empty gap (m) between the back of the
 /// layer in front of it and this layer's front face. The first layer's gap is ignored (it sits on the hull surface).
 /// </summary>
-public sealed record ArmourLayer(MaterialSpec Material, float ThicknessMm, float GapBeforeM = 0f);
+/// <remarks>A layer can also name its material by key (<see cref="Ref"/>): the key is looked up in <see cref="ShipSpec.Materials"/>,
+/// then in the <see cref="MaterialDatabase"/> the ship is built with. Until the ship is built, such a layer's
+/// <see cref="Material"/> is null.</remarks>
+public sealed record ArmourLayer(MaterialSpec Material, float ThicknessMm, float GapBeforeM = 0f)
+{
+    /// <summary>Material key (see <see cref="Ref"/>); null when <see cref="Material"/> is given directly.</summary>
+    public string? MaterialKey { get; init; }
+
+    /// <summary>A layer whose material is named by key (resolved when the ship is built).</summary>
+    public static ArmourLayer Ref(string materialKey, float thicknessMm, float gapBeforeM = 0f) =>
+        new(null!, thicknessMm, gapBeforeM) { MaterialKey = materialKey ?? throw new ArgumentNullException(nameof(materialKey)) };
+}
 
 /// <summary>
 /// Armour of one hull zone: a single plate of a built-in <see cref="Material"/> (the original form), a single plate of a
@@ -79,19 +90,31 @@ public readonly record struct ZoneArmour(ArmourMaterial Material, float Thicknes
     public IReadOnlyList<ArmourLayer> EffectiveLayers =>
         Layers is { Count: > 0 } l ? l : new[] { new ArmourLayer(MaterialSpec, ThicknessMm) };
 
-    /// <summary>Material of the outer (or only) plate as a spec.</summary>
+    /// <summary>
+    /// Material of a single-plate zone named by key: looked up in <see cref="ShipSpec.Materials"/>, then in the
+    /// <see cref="MaterialDatabase"/> the ship is built with. Wins over <see cref="Spec"/> and <see cref="Material"/>; ignored
+    /// when <see cref="Layers"/> are given (each layer has its own material).
+    /// </summary>
+    public string? MaterialKey { get; init; }
+
+    /// <summary>Material of the outer (or only) plate as a spec (null for a key reference that is not resolved yet).</summary>
     public MaterialSpec MaterialSpec => Layers is { Count: > 0 } l ? l[0].Material : Spec ?? MaterialSpec.FromPreset(Material);
 
     /// <summary>A single plate of <paramref name="spec"/> (a built-in preset instance gives exactly the enum form).</summary>
     public static ZoneArmour Of(MaterialSpec spec, float thicknessMm) =>
         spec.BuiltInPreset is { } p ? new ZoneArmour(p, thicknessMm) : new ZoneArmour(spec.NearestPreset, thicknessMm) { Spec = spec };
 
-    /// <summary>A layered zone, outermost layer first. One layer is the same as <see cref="Of"/>.</summary>
+    /// <summary>A single plate of the material with key <paramref name="materialKey"/> (resolved when the ship is built).</summary>
+    public static ZoneArmour Of(string materialKey, float thicknessMm) =>
+        new(ArmourMaterial.Rha, thicknessMm) { MaterialKey = materialKey ?? throw new ArgumentNullException(nameof(materialKey)) };
+
+    /// <summary>A layered zone, outermost layer first. One layer is the same as <see cref="Of(MaterialSpec, float)"/>.</summary>
     public static ZoneArmour Layered(params ArmourLayer[] layers)
     {
         if (layers == null || layers.Length == 0) throw new ArgumentException("At least one layer is needed.", nameof(layers));
-        if (layers.Length == 1) return Of(layers[0].Material, layers[0].ThicknessMm);
-        return new ZoneArmour(layers[0].Material.NearestPreset, layers.Sum(l => l.ThicknessMm)) { Layers = layers.ToArray() };
+        if (layers.Length == 1)
+            return layers[0].Material is { } only ? Of(only, layers[0].ThicknessMm) : new ZoneArmour(ArmourMaterial.Rha, layers[0].ThicknessMm) { Layers = layers.ToArray() };
+        return new ZoneArmour(layers[0].Material?.NearestPreset ?? ArmourMaterial.Rha, layers.Sum(l => l.ThicknessMm)) { Layers = layers.ToArray() };
     }
 }
 
@@ -142,6 +165,12 @@ public sealed record ComponentSpec(string Id, string Name, ComponentCategory Cat
     /// combustion, ignition temperature and O₂ demand set the ship's fuel (see docs/materials.md, "Fuel").
     /// </summary>
     public MaterialSpec? Contents { get; init; }
+
+    /// <summary>Structure material named by key (<see cref="ShipSpec.Materials"/>, then the materials database). Wins over <see cref="Material"/>.</summary>
+    public string? MaterialKey { get; init; }
+
+    /// <summary>Contents named by key (<see cref="ShipSpec.Materials"/>, then the materials database). Wins over <see cref="Contents"/>.</summary>
+    public string? ContentsKey { get; init; }
 }
 
 /// <summary>A Pulsar4X-style ship specification the 3D layout is built from.</summary>
@@ -159,6 +188,32 @@ public sealed record ShipSpec(
 {
     /// <summary>Caller-supplied bulkhead material (null: the built-in <see cref="BulkheadMaterial"/>).</summary>
     public MaterialSpec? BulkheadSpec { get; init; }
+
+    /// <summary>Bulkhead material named by key (<see cref="Materials"/>, then the materials database). Wins over <see cref="BulkheadSpec"/>.</summary>
+    public string? BulkheadMaterialKey { get; init; }
+
+    /// <summary>
+    /// The ship's material table: key → caller-supplied <see cref="MaterialSpec"/> (for Pulsar4X: <c>MaterialProfile.Key</c> →
+    /// the profile). Zones, layers, bulkheads, module structures, contents and projectiles refer to it by key
+    /// (<see cref="ZoneArmour.MaterialKey"/>, <see cref="ArmourLayer.Ref"/>, ...). Keys are matched as the dictionary compares
+    /// them (ordinal for a plain <see cref="Dictionary{TKey, TValue}"/>). A key not in the table is looked up in the
+    /// <see cref="MaterialDatabase"/> the ship is built with (its entry needs a "profile"); unknown everywhere:
+    /// <see cref="MaterialKeyNotFoundException"/> naming the key and where it is used. Part of the model fingerprint, sorted
+    /// by key, so the insertion order does not matter.
+    /// </summary>
+    public IReadOnlyDictionary<string, MaterialSpec>? Materials { get; init; }
+
+    /// <summary>The table's material with this key, or false.</summary>
+    public bool TryGetMaterial(string key, out MaterialSpec spec)
+    {
+        spec = null!;
+        return Materials != null && Materials.TryGetValue(key, out spec!) && spec != null;
+    }
+
+    /// <summary>The table's material with this key; throws <see cref="MaterialKeyNotFoundException"/> naming the known keys.</summary>
+    public MaterialSpec GetMaterial(string key) =>
+        TryGetMaterial(key, out var s) ? s : throw new MaterialKeyNotFoundException(key, "ShipSpec.Materials",
+            $"Material key '{key}' is not in the material table of ship '{Id}' ({(Materials is { Count: > 0 } t ? string.Join(", ", t.Keys.OrderBy(k => k, StringComparer.Ordinal)) : "empty")}).");
 
     /// <summary>Rough displacement estimate (tonnes) from the hull envelope.</summary>
     public float EstimatedTonnage => LengthM * BeamM * HeightM * 0.55f * 0.35f;

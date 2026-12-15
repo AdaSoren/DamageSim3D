@@ -49,8 +49,11 @@ public static class DamageSnapshot
     /// Fingerprint of the built ship model: spec name and dimensions, every plate (corners, kind, zone, material, thickness,
     /// and a caller-supplied material's every field and the armour layer when there are any), every module (id, category, mass,
     /// HP, box, compartment, and caller-supplied structure and contents materials when given), bulkhead stations and hull
-    /// vertices. A snapshot only loads into a model with the same fingerprint. Ships built only from built-in presets hash
-    /// exactly as before caller-supplied materials existed.
+    /// vertices, and the ship's material table sorted by key. A resolved material's hash covers the canonical content of the
+    /// materials-file entry it used and every resolved or derived number (<see cref="MaterialSpec.ContentHash"/>), so a
+    /// snapshot does not load with a materials file or mod that changes an entry the ship uses. A snapshot only loads into a
+    /// model with the same fingerprint. Ships built only from built-in presets hash exactly as before caller-supplied
+    /// materials existed.
     /// </summary>
     public static ulong ModelFingerprint(ShipModel ship)
     {
@@ -76,6 +79,17 @@ public static class DamageSnapshot
         foreach (float x in ship.BulkheadStations) h.Add(x);
         h.Add(ship.HullVertices.Count);
         foreach (var v in ship.HullVertices) h.Add(v);
+        // The ship's material table (only when it has one, so ships without keep their fingerprint), sorted by key so the
+        // dictionary's insertion order does not matter. Resolved materials in use are already in the plate / module hashes.
+        if (s.Materials is { Count: > 0 } table)
+        {
+            h.Add("materials"); h.Add(table.Count);
+            foreach (var kv in table.OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                h.Add(kv.Key);
+                h.Add(unchecked((long)(kv.Value?.ContentHash() ?? 0)));
+            }
+        }
         return h.Value;
     }
 

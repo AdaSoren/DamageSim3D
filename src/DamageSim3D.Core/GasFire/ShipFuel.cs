@@ -19,11 +19,12 @@ public static class ShipFuel
     /// The gas sim treats fuel as one species. When fuel tanks carry <see cref="ComponentSpec.Contents"/>, the ship's fuel is
     /// their blend, weighted by tank mass: density and heat of combustion and O₂ demand are mass-weighted means of the values given,
     /// the ignition temperature the lowest given (the most volatile fuel lights first). Values a contents spec does not give fall
-    /// back to the config. Returns <paramref name="config"/> itself when no tank has contents.
+    /// back to the config. A materials-file entry's fire.burnRateScale (mass-weighted mean) multiplies the config's burn
+    /// rates. Returns <paramref name="config"/> itself when no tank has contents.
     /// </summary>
     public static GasFireConfig Apply(ShipModel ship, GasFireConfig config)
     {
-        double wRho = 0, sRho = 0, wHoc = 0, sHoc = 0, wO2 = 0, sO2 = 0, ign = double.PositiveInfinity;
+        double wRho = 0, sRho = 0, wHoc = 0, sHoc = 0, wO2 = 0, sO2 = 0, wBurn = 0, sBurn = 0, ign = double.PositiveInfinity;
         bool any = false;
         foreach (var m in ship.Modules)
         {
@@ -34,6 +35,8 @@ public static class ShipFuel
             if (Ok(c.HeatOfCombustionJKg)) { wHoc += w; sHoc += w * c.HeatOfCombustionJKg; }
             if (Ok(c.StoichO2PerKg)) { wO2 += w; sO2 += w * c.StoichO2PerKg; }
             if (Ok(c.IgnitionTemperatureK)) ign = Math.Min(ign, c.IgnitionTemperatureK);
+            // Burn rate: only from a materials-file entry (fire.burnRateScale), never derived.
+            if (c.Resolution is { } r && Ok(r.BurnRateScale)) { wBurn += w; sBurn += w * r.BurnRateScale; }
         }
         if (!any) return config;
         var cfg = config.Clone();
@@ -41,6 +44,13 @@ public static class ShipFuel
         if (wHoc > 0) cfg.FuelHeatOfCombustion = sHoc / wHoc;
         if (wO2 > 0) cfg.StoichO2PerFuel = Math.Max(0.1, sO2 / wO2);
         if (double.IsFinite(ign)) cfg.IgnitionTemperature = ign;
+        if (wBurn > 0)
+        {
+            double k = sBurn / wBurn;
+            cfg.BurnRateBase *= k;
+            cfg.BurnRatePerKgFuel *= k;
+            cfg.MaxCellBurnRate *= k;
+        }
         return cfg;
     }
 

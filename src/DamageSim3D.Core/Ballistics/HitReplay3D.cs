@@ -144,6 +144,13 @@ public sealed class HitReplay3D
     public Vector3 Origin { get; init; }
     public Vector3 Direction { get; init; }
 
+    /// <summary>
+    /// <see cref="Model.MaterialSpec.ContentHash"/> of the round's caller material (its materials-file entry and resolved numbers
+    /// included), 0 for a built-in <see cref="ProjectileMaterial"/>. Written by <see cref="ToDeterministicBytes()"/> when not 0, so a
+    /// replayed or logged shot with a different projectile material (or a mod that changed its entry) does not compare equal.
+    /// </summary>
+    public ulong ProjectileMaterialHash { get; init; }
+
     public List<ReplaySegment> Segments { get; } = new();
     public List<ReplayEvent> Events { get; } = new();
     public List<ModuleHit> ModuleHits { get; } = new();
@@ -186,7 +193,13 @@ public sealed class HitReplay3D
     /// Serialises everything except the wall-clock solve time, so two runs with the same seed can be compared
     /// byte-for-byte.
     /// </summary>
-    public byte[] ToDeterministicBytes()
+    public byte[] ToDeterministicBytes() => ToDeterministicBytes(includeProjectileMaterial: true);
+
+    /// <summary>
+    /// <see cref="ToDeterministicBytes()"/>; with <paramref name="includeProjectileMaterial"/> false the
+    /// <see cref="ProjectileMaterialHash"/> is left out (to compare only what the shot did).
+    /// </summary>
+    public byte[] ToDeterministicBytes(bool includeProjectileMaterial)
     {
         using var ms = new MemoryStream();
         using var w = new BinaryWriter(ms, Encoding.UTF8);
@@ -220,6 +233,12 @@ public sealed class HitReplay3D
                 w.Write(c.LoadRadiusM); w.Write(c.EnergyAtTargetJ); w.Write(c.RuptureEnergyJ); w.Write(c.FragmentLimitMm);
                 w.Write(c.TargetThicknessMm); w.Write((byte)c.Outcome);
             }
+        }
+        if (includeProjectileMaterial && ProjectileMaterialHash != 0)
+        {
+            // Only for caller projectile materials, so built-in rounds keep their bytes.
+            w.Write((byte)0x4D);
+            w.Write(ProjectileMaterialHash);
         }
         w.Flush();
         return ms.ToArray();

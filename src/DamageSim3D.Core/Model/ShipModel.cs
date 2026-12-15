@@ -1,4 +1,5 @@
 using System.Numerics;
+using DamageSim3D.Core.Ballistics;
 using DamageSim3D.Core.Geometry;
 
 namespace DamageSim3D.Core.Model;
@@ -132,4 +133,30 @@ public sealed class ShipModel
     }
 
     public float BoundingRadius => Bounds.Size.Length() * 0.5f;
+
+    internal MaterialResolver? Resolver { get; set; }
+
+    /// <summary>The materials database the ship was built with (null for a model not built by <see cref="ShipLayout3DBuilder"/>).</summary>
+    public MaterialDatabase? MaterialDatabase => Resolver?.Database;
+
+    /// <summary>
+    /// Which entry every material used and which fell back to the derivation (also sent to the database's log sink). Grows
+    /// when projectiles with caller materials are fired at the ship.
+    /// </summary>
+    public MaterialReport MaterialReport => Resolver?.Report ?? MaterialReport.Empty;
+
+    /// <summary>
+    /// <paramref name="p"/> with its material resolved for this ship: <see cref="ProjectileSpec.MaterialKey"/> through the ship's
+    /// material table and database, a <see cref="ProjectileSpec.CustomMaterial"/> through the database. An enum-only projectile
+    /// is returned as it is. The solver calls this for every shot.
+    /// </summary>
+    public ProjectileSpec ResolveProjectile(ProjectileSpec p)
+    {
+        if (p.CustomMaterial == null && p.MaterialKey == null) return p;
+        if (Resolver != null) return Resolver.ResolveProjectile(p);
+        if (p.CustomMaterial == null)
+            throw new InvalidOperationException($"Projectile '{p.Name}' names its material by key ('{p.MaterialKey}') but this model has no material " +
+                                                "table or database (it was not built by ShipLayout3DBuilder). Resolve it first with MaterialDatabase.Resolve(projectile, table).");
+        return p;
+    }
 }

@@ -176,7 +176,7 @@ public static class HypervelocityModel
         float vn = v * cos;
         float w = BlendWeight(vn);
         if (w <= 0f) return default;
-        var pm = HypervelocityMaterials.Of(p.Material);
+        var pm = p.ShockMaterial;
         var tm = plateMaterial;
         float d = p.CalibreMm, len = MathF.Max(p.LengthMm, 1e-3f);
         float tLos = plateThicknessMm / cos;
