@@ -93,7 +93,7 @@ The presets copy the component lists and armour materials of the Pulsar4X Expans
 - **Obliquity:** the solver finds the exact impact point, plate normal and angle θ. Effective thickness is `t_eff = t·k_mat / cos θ`, with cos θ clamped at 0.1. Overmatch (calibre ≥ 3× plate thickness) removes the slope bonus and prevents ricochets. Between 1× and 3× calibre the slope bonus is reduced partially.
 - **Volumetric shell:** a centre ray plus 8 rim rays (one shell radius out) sample the plate. The shell is resolved against the thickest LOS armour it touches, which catches seams and plate kinks. If the centre ray misses, a rim hit counts as an edge graze.
 - **Ricochet:** each round has a window of impact angles (for example 70–80° for steel AP). Within the window the ricochet chance rises linearly and is rolled with a seeded RNG. A ricochet reflects the shell with most of the normal component damped, keeps 60–90% of its speed, and the bounce is traced further (up to 3).
-- **Penetration:** De Marre (steel K=2400, tungsten K=1900), capped by a long-rod hydrodynamic limit so railgun slugs stay physical. APHE loses some penetration to its filler.
+- **Penetration:** De Marre (steel K=2400, tungsten K=1900, aluminium K=3000), capped by a long-rod hydrodynamic limit so railgun slugs stay physical. APHE loses some penetration to its filler.
   - Residual velocity after a plate is `v_r = √(v² − v_bl²)`, where `v_bl` is found by bisecting the penetration curve.
   - Modules absorb penetration in proportion to path length and fill density. Reactors and engines absorb far more than fuel tanks or cargo.
   - Steel AP is normalised by up to 4° after perforating a plate.
@@ -115,6 +115,27 @@ The presets copy the component lists and armour materials of the Pulsar4X Expans
   - the volumetric sample count, fragment counts, and solve time in µs
 
   `ToDeterministicBytes()` serialises everything except the wall-clock time, so the same seed gives byte-identical output.
+
+## Hypervelocity impacts and Whipple shields
+
+Above about 2.5 km/s (normal component) a kinetic round that perforates a plate breaks up, partly or completely, into an
+expanding **debris cloud**. The change is blended smoothly up to 3.5 km/s, and results below 2.5 km/s are bit-identical to
+the classic solver.
+
+- **Shock model:** shock pressure comes from real Hugoniots. It sets how much of the round shatters or melts, the fragment
+  sizes and the cone angle.
+- **Next plate:** the cloud spreads over the stand-off and attacks the next plate on its axis. The plate fails if the spread
+  load exceeds its rupture energy or if the largest fragment craters through it.
+- **Validation:** checked against NASA's Christiansen Whipple shield ballistic limit equations (`WhippleBle`, used only in
+  tests). For a 1.6 mm / 10 cm / 3.2 mm aluminium Whipple, the critical diameter is within 1.6% at 7 km/s and within 7% from
+  4 to 10 km/s.
+- **Solid plate comparison:** the same 4.8 mm of metal as one solid plate stops only spheres a third of that diameter.
+- **Replay:** clouds are recorded in `HitReplay3D.DebrisClouds`, with an `EventKind.DebrisCloud` event and
+  `SegmentKind.DebrisCloud` tracks. The X-ray viewer draws the tracks in violet.
+- **Materials and targets:** aluminium is available as a projectile material. `PlateTargets` builds plate-stack test targets.
+- **Switch:** set `BallisticSolver3D.HypervelocityBreakup = false` to turn the model off.
+
+Formulas, constants, the validation table and the limits are in [docs/hypervelocity.md](docs/hypervelocity.md).
 
 ## Adaptive gas and fire
 
