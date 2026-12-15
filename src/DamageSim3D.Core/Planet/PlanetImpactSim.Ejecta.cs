@@ -174,6 +174,9 @@ public sealed partial class PlanetImpactSim
         if (p.Mass <= 0) return;
         long massLeft = p.Mass, energyLeft = p.Energy;
         var props = PlanetMaterials.Props;
+        double solidM3 = 0;
+        for (int k = 0; k < M; k++)
+            if (props[k].Solid && p.Comp[k] != 0) solidM3 += p.Comp[k] * PlanetUnits.KgPerMassUnit / props[k].Density;
         for (int hop = 0; massLeft > 0 && n >= 0; hop++)
         {
             double v = Cube(_h[_level[n]]);
@@ -211,6 +214,7 @@ public sealed partial class PlanetImpactSim
         Stats.LandedMassKg += p.Mass * PlanetUnits.KgPerMassUnit;
         Stats.LastLandingTime = p.LandTime;
         Landings.Add((SurfaceDistance(p.LX, p.LY, p.LZ), p.Mass));
+        _landedSolidM3.Add(solidM3);
         p.Mass = 0;
     }
 

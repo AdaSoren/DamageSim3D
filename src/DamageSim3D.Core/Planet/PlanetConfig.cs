@@ -121,6 +121,15 @@ public sealed class PlanetConfig
     /// <summary>Cap on parcels in flight (memory bound).</summary>
     public int MaxParcels = 2_000_000;
 
+    // ---- colonies (read after the run; they never change the simulation)
+    /// <summary>
+    /// Colonies to assess when the run finishes (<see cref="PlanetImpactSim.ColonyReports"/>). Empty by default: then nothing
+    /// is evaluated and the run is exactly as without colonies. <see cref="Clone"/> shares this list.
+    /// </summary>
+    public List<ColonySite> Colonies = [];
+    /// <summary>Latitude and longitude (degrees) of the impact point, for placing colonies. The oblique trajectory heads east.</summary>
+    public double ImpactLatitudeDeg, ImpactLongitudeDeg;
+
     public int EffectiveThreads => Math.Clamp(Threads, 1, ThreadCap);
 
     public double BlockSize(int level) => BaseBlockM / (1 << level);

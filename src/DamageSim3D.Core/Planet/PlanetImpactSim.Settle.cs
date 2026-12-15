@@ -39,6 +39,12 @@ public sealed partial class PlanetImpactSim
         if (Config.Settle) Settled = SettleCrater();
         FinalCrater = MeasureCrater();
         CountLeaves();
+        if (Config.Colonies.Count > 0)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            ColonyReports = EvaluateColonies(Config.Colonies);
+            ColonyEvaluationMs = sw.Elapsed.TotalMilliseconds;
+        }
     }
 
     // ---------------------------------------------------------------- column slope relaxation
