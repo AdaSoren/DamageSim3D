@@ -20,8 +20,27 @@ public sealed class ShipDamageState
     public int[] PlateHits { get; }
     public int ShotsFired { get; set; }
 
+    /// <summary>Phase 7: kg left in each contents block (<see cref="ShipModel.ContentsBlocks"/>); null for a ship without phase 7 state.</summary>
+    public float[]? ContentsKg { get; }
+
+    /// <summary>Phase 7: whether each contents block has been breached; null for a ship without phase 7 state.</summary>
+    public bool[]? BlockBreached { get; }
+
+    /// <summary>Phase 7: kg of burnable structure left per module (<see cref="Module.BurnableMassKg"/>); null for a ship without phase 7 state.</summary>
+    public float[]? BurnableKg { get; }
+
+    /// <summary>Phase 7: whether each module's burnable structure is burning (a metal fire); null for a ship without phase 7 state.</summary>
+    public bool[]? MetalFire { get; }
+
     public ShipDamageState(ShipModel ship)
     {
+        if (ship.HasContentsState)
+        {
+            ContentsKg = ship.ContentsBlocks.Select(b => b.MassKg).ToArray();
+            BlockBreached = new bool[ship.ContentsBlocks.Count];
+            BurnableKg = ship.Modules.Select(m => m.BurnableMassKg).ToArray();
+            MetalFire = new bool[ship.Modules.Count];
+        }
         int n = ship.Modules.Count;
         Hp = new float[n];
         MaxHp = new float[n];
@@ -41,6 +60,10 @@ public sealed class ShipDamageState
         Detonated = (bool[])o.Detonated.Clone();
         PlateHits = (int[])o.PlateHits.Clone();
         ShotsFired = o.ShotsFired;
+        ContentsKg = (float[]?)o.ContentsKg?.Clone();
+        BlockBreached = (bool[]?)o.BlockBreached?.Clone();
+        BurnableKg = (float[]?)o.BurnableKg?.Clone();
+        MetalFire = (bool[]?)o.MetalFire?.Clone();
     }
 
     public ShipDamageState Clone() => new(this);

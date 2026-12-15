@@ -32,6 +32,9 @@ public sealed class Bvh3D
     private readonly Vector3[] _triA, _triE1, _triE2;
     private readonly Aabb[] _boxes;
     private readonly int _nodeCount;
+    // Placed modules (with solids): exact ray intervals instead of the box; null when there are none.
+    private Module?[]? _solidModules;
+    [ThreadStatic] private static List<(float, float)>? _intervals;
 
     public int NodeCount => _nodeCount;
     public int PrimitiveCount => _primKind.Length;
@@ -79,7 +82,10 @@ public sealed class Bvh3D
         var k2 = new int[n];
         var i2 = new int[n];
         for (int i = 0; i < n; i++) { k2[i] = kind[order[i]]; i2[i] = index[order[i]]; }
-        return new Bvh3D(nodes, count, k2, i2, triA, triE1, triE2, boxes, maxDepth);
+        var bvh = new Bvh3D(nodes, count, k2, i2, triA, triE1, triE2, boxes, maxDepth);
+        if (modules.Any(m => m.Solids is { Count: > 0 }))
+            bvh._solidModules = modules.Select(m => m.Solids is { Count: > 0 } ? m : null).ToArray();
+        return bvh;
 
         int BuildRec(int start, int end, int depth)
         {
@@ -176,7 +182,14 @@ public sealed class Bvh3D
                     }
                     else if (includeModules && _boxes[idx].Intersect(origin, inv, tMax, out float te, out float tx) && tx > tMin)
                     {
-                        results.Add(new RayHit(MathF.Max(te, tMin), tx, HitKind.Module, idx));
+                        if (_solidModules?[idx] is { } placed)
+                        {
+                            // A placed module: one hit per stretch of the ray inside its solids (a hollow wall gives two).
+                            var iv = _intervals ??= new List<(float, float)>();
+                            if (placed.RayIntervals(origin, dir, tMin, tMax, iv))
+                                foreach (var (t0, t1) in iv) results.Add(new RayHit(MathF.Max(t0, tMin), t1, HitKind.Module, idx));
+                        }
+                        else results.Add(new RayHit(MathF.Max(te, tMin), tx, HitKind.Module, idx));
                     }
                 }
             }

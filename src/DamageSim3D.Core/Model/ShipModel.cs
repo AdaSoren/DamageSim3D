@@ -84,8 +84,64 @@ public sealed record Module(
     public ComponentCategory Category => Spec.Category;
     public float MaxHp => Spec.Hp;
 
-    /// <summary>Density of the module's contents (kg/m³), from its own mass and the box volume.</summary>
-    public float FillDensityKgM3 => Box.Volume > 0 ? Spec.MassKg / Box.Volume : Spec.DensityKgM3;
+    /// <summary>Density of the module's contents (kg/m³), from its own mass and its volume (<see cref="VolumeM3"/>).</summary>
+    public float FillDensityKgM3 => VolumeM3 > 0 ? Spec.MassKg / VolumeM3 : Spec.DensityKgM3;
+
+    /// <summary>
+    /// Placed ship: the module's solids (its hitbox; <see cref="Box"/> is their bounds). Null for a packed module, whose hitbox
+    /// is <see cref="Box"/>.
+    /// </summary>
+    public IReadOnlyList<SolidSpec>? Solids { get; init; }
+
+    /// <summary>Volume of the solids less their hollows (placed modules), else null.</summary>
+    public float? SolidsVolumeM3 { get; init; }
+
+    /// <summary>The module's volume, m³: <see cref="SolidsVolumeM3"/> for a placed module, else the box's volume.</summary>
+    public float VolumeM3 => SolidsVolumeM3 ?? Box.Volume;
+
+    /// <summary>Index of the ship space (<see cref="ShipModel.SpaceNames"/>) the module is in; -1: from <see cref="Compartment"/> (built-in layout).</summary>
+    public int SpaceIndex { get; init; } = -1;
+
+    /// <summary>The ship space the module is in (<see cref="SpaceIndex"/>, else <see cref="ShipLayout3DBuilder.SpaceOf"/>).</summary>
+    public int Space => SpaceIndex >= 0 ? SpaceIndex : ShipLayout3DBuilder.SpaceOf(Compartment);
+
+    /// <summary>Phase 7: the module's contents blocks (solids with <see cref="SolidSpec.IsContents"/>), or null.</summary>
+    public IReadOnlyList<ContentsBlock>? ContentsBlocks { get; init; }
+
+    /// <summary>Phase 7: the burnable structure's material (<see cref="ComponentSpec.BurnableMaterialKey"/> or the structure), or null.</summary>
+    public MaterialSpec? BurnableMaterial { get; init; }
+
+    /// <summary>Phase 7: key of <see cref="BurnableMaterial"/>, or null.</summary>
+    public string? BurnableMaterialKey { get; init; }
+
+    /// <summary>Phase 7: kg of structure that can burn (needs <see cref="BurnableMaterial"/> with a heat of combustion), else 0.</summary>
+    public float BurnableMassKg =>
+        Spec.BurnableMassKg is > 0f and var kg && BurnableMaterial is { } m && double.IsFinite(m.HeatOfCombustionJKg) && m.HeatOfCombustionJKg > 0 ? kg : 0f;
+
+    /// <summary>
+    /// Ray intervals inside the module's hitbox (exact solids for a placed module, else the box), appended to
+    /// <paramref name="result"/>; returns false when the ray misses.
+    /// </summary>
+    public bool RayIntervals(Vector3 origin, Vector3 dir, float tMin, float tMax, List<(float T0, float T1)> result)
+    {
+        result.Clear();
+        if (Solids is not { Count: > 0 } solids)
+        {
+            var inv = new Vector3(1f / (MathF.Abs(dir.X) < 1e-12f ? 1e-12f : dir.X), 1f / (MathF.Abs(dir.Y) < 1e-12f ? 1e-12f : dir.Y),
+                1f / (MathF.Abs(dir.Z) < 1e-12f ? 1e-12f : dir.Z));
+            if (Box.Intersect(origin, inv, tMax, out float te, out float tx) && tx > tMin) result.Add((MathF.Max(te, tMin), tx));
+            return result.Count > 0;
+        }
+        var parts = new List<(float, float)>();
+        foreach (var s in solids) SolidGeometry.Intervals(s, origin, dir, tMin, tMax, parts);
+        if (parts.Count == 0) return false;
+        var merged = SolidGeometry.Merge(parts.Select(p => ((double)p.Item1, (double)p.Item2)).ToList());
+        foreach (var (a, b) in merged) result.Add(((float)a, (float)b));
+        return true;
+    }
+
+    /// <summary>True when <paramref name="p"/> is inside the hitbox (a solid for a placed module, else the box).</summary>
+    public bool Contains(Vector3 p) => Solids is { Count: > 0 } solids ? solids.Any(s => s.Contains(p)) : Box.Contains(p);
 
     /// <summary>RHA-equivalent mm absorbed per metre of path through this module (dense reactors/engines absorb more than fuel/cargo).</summary>
     public float RhaMmPerMetre
@@ -127,9 +183,37 @@ public sealed class ShipModel
     public IReadOnlyList<Vector3> HullVertices { get; }
     public IReadOnlyList<(int A, int B, int C)> HullIndices { get; }
 
+    /// <summary>
+    /// X bounds of the ship's spaces (the gas sim's coarse spaces), aft to fore: <see cref="SpaceCount"/> + 1 values, the hull's
+    /// aft end, every bulkhead and the hull's fore end.
+    /// </summary>
+    public IReadOnlyList<float> SpaceBoundsX { get; }
+
+    /// <summary>Names of the spaces, aft to fore.</summary>
+    public IReadOnlyList<string> SpaceNames { get; }
+
+    /// <summary>Number of spaces (5 for the built-in layout: aft peak, engineering, midship, bow, fore peak).</summary>
+    public int SpaceCount => SpaceNames.Count;
+
+    /// <summary>Phase 7: every module's contents blocks, ship-wide index order (empty when none).</summary>
+    public IReadOnlyList<ContentsBlock> ContentsBlocks { get; }
+
+    /// <summary>True when the ship has phase 7 state (contents blocks or burnable structure).</summary>
+    public bool HasContentsState => ContentsBlocks.Count > 0 || Modules.Any(m => m.BurnableMassKg > 0);
+
+    /// <summary>
+    /// A ship model. <paramref name="spaceBoundsX"/> / <paramref name="spaceNames"/> (null: the built-in five spaces of a hull
+    /// centred on the origin, <see cref="ShipLayout3DBuilder.SpaceBounds"/> of <see cref="ShipSpec.LengthM"/>).
+    /// </summary>
     public ShipModel(ShipSpec spec, IReadOnlyList<Plate> plates, IReadOnlyList<Module> modules, IReadOnlyList<float> bulkheadStations,
-        IReadOnlyList<Vector3> hullVertices, IReadOnlyList<(int, int, int)> hullIndices)
+        IReadOnlyList<Vector3> hullVertices, IReadOnlyList<(int, int, int)> hullIndices,
+        IReadOnlyList<float>? spaceBoundsX = null, IReadOnlyList<string>? spaceNames = null)
     {
+        float L = spec.LengthM;
+        SpaceBoundsX = spaceBoundsX ?? ShipLayout3DBuilder.SpaceBounds.Select(f => -L * 0.5f + f * L).ToArray();
+        SpaceNames = spaceNames ?? ShipLayout3DBuilder.SpaceNames;
+        if (SpaceBoundsX.Count != SpaceNames.Count + 1) throw new ArgumentException("spaceBoundsX needs one more value than spaceNames.");
+        ContentsBlocks = modules.SelectMany(m => m.ContentsBlocks ?? Array.Empty<ContentsBlock>()).OrderBy(b => b.Index).ToArray();
         Spec = spec;
         Plates = plates;
         Modules = modules;

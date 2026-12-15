@@ -35,7 +35,11 @@ namespace DamageSim3D.Core.GasFire;
 public sealed partial class GasFireSim
 {
     private static readonly (int X, int Y, int Z)[] Dirs = { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) };
-    public const int SpaceCount = 5;
+    /// <summary>Spaces of the built-in layout (aft peak, engineering, midship, bow, fore peak).</summary>
+    public const int DefaultSpaceCount = 5;
+
+    /// <summary>Number of coarse spaces: the ship's (<see cref="ShipModel.SpaceCount"/>; 5 for the built-in layout).</summary>
+    public int SpaceCount => Ship.SpaceCount;
 
     public ShipModel Ship { get; }
     public GasFireConfig Config { get; }
@@ -112,16 +116,16 @@ public sealed partial class GasFireSim
         double tAmb = cfg.AmbientTemperature;
         for (int s = 0; s < SpaceCount; s++)
         {
-            float x0 = -L * 0.5f + ShipLayout3DBuilder.SpaceBounds[s] * L, x1 = -L * 0.5f + ShipLayout3DBuilder.SpaceBounds[s + 1] * L;
+            float x0 = Ship.SpaceBoundsX[s], x1 = Ship.SpaceBoundsX[s + 1];
             double hull = ShipLayout3DBuilder.HullVolumeBetween(spec, x0, x1);
             double mods = 0;
             foreach (var m in Ship.Modules)
-                if (ShipLayout3DBuilder.SpaceOf(m.Compartment) == s) mods += m.Box.Volume;
+                if (m.Space == s) mods += m.VolumeM3;
             double vint = Math.Max(1.0, hull - mods) * cfg.SpacePorosity;
             var box = new Aabb(new Vector3(x0, Ship.Bounds.Min.Y, Ship.Bounds.Min.Z), new Vector3(x1, Ship.Bounds.Max.Y, Ship.Bounds.Max.Z));
             var b = new CoarseBlock
             {
-                Index = _blocks.Count, Kind = BlockKind.Space, SpaceIndex = s, Name = ShipLayout3DBuilder.SpaceNames[s], Box = box,
+                Index = _blocks.Count, Kind = BlockKind.Space, SpaceIndex = s, Name = Ship.SpaceNames[s], Box = box,
                 InternalVolume = vint, Porosity = cfg.SpacePorosity, T = tAmb,
             };
             FillAir(b, cfg.CabinPressure, vint);
@@ -140,10 +144,10 @@ public sealed partial class GasFireSim
                 ComponentCategory.Weapon or ComponentCategory.Magazine => 0.3,
                 _ => 0.2,
             };
-            double vint = Math.Max(0.05, m.Box.Volume * por);
+            double vint = Math.Max(0.05, m.VolumeM3 * por);
             var b = new CoarseBlock
             {
-                Index = _blocks.Count, Kind = BlockKind.Module, ModuleIndex = m.Index, SpaceIndex = ShipLayout3DBuilder.SpaceOf(m.Compartment),
+                Index = _blocks.Count, Kind = BlockKind.Module, ModuleIndex = m.Index, SpaceIndex = m.Space,
                 Name = m.Name, Box = m.Box, InternalVolume = vint, Porosity = por, IsFuelTank = tank, T = tAmb,
             };
             if (tank)

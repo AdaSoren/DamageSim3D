@@ -45,6 +45,28 @@ public enum EventKind : byte
     /// on later hits. Penetrated = whether the round got through.
     /// </summary>
     PlateFractured,
+    /// <summary>Phase 7: a module's burnable structure (a metal: magnesium, aluminium, titanium) caught fire. Full data in <see cref="HitReplay3D.ContentsLost"/>.</summary>
+    MetalFire,
+}
+
+/// <summary>
+/// Phase 7: what one module lost at the hit, per contents block and material (docs/placed-ship.md, "Contents loss"). Kilograms.
+/// <see cref="BlockIndex"/> is the ship-wide contents block (<see cref="Model.ShipModel.ContentsBlocks"/>), or -1 for the
+/// module's burnable structure (a metal fire; then <see cref="MaterialKey"/> is the structure's key).
+/// </summary>
+/// <param name="ModuleIndex">The module.</param>
+/// <param name="ModuleId">The module's component id.</param>
+/// <param name="BlockIndex">Ship-wide contents block index, or -1 for burnable structure.</param>
+/// <param name="MaterialKey">The block's (or structure's) material key; "" when none was given.</param>
+/// <param name="SpilledKg">Liquid or solid contents that left the block (into the ship or space).</param>
+/// <param name="VentedKg">Gaseous or cryogenic contents that boiled or vented out.</param>
+/// <param name="BurnedKg">Contents (self-oxidised share) or structure burned at the hit.</param>
+/// <param name="Time">Shot time, seconds.</param>
+public readonly record struct ContentsLossRecord(int ModuleIndex, string ModuleId, int BlockIndex, string MaterialKey, float SpilledKg,
+    float VentedKg, float BurnedKg, float Time)
+{
+    /// <summary>Spilled + vented + burned.</summary>
+    public float TotalKg => SpilledKg + VentedKg + BurnedKg;
 }
 
 public enum ShotVerdict : byte
@@ -167,6 +189,18 @@ public sealed class HitReplay3D
 
     private List<DebrisCloudRecord>? _clouds;
 
+    private List<ContentsLossRecord>? _contentsLost;
+
+    /// <summary>
+    /// Phase 7: kg lost per module and contents material at the hit (spilled, vented, burned), and burned structure of metal
+    /// fires. Filled whether or not the gas sim runs; empty for ships without contents blocks or burnable structure. Written by
+    /// <see cref="ToDeterministicBytes()"/> only when not empty, so other replays keep their bytes.
+    /// </summary>
+    public List<ContentsLossRecord> ContentsLost => _contentsLost ??= new List<ContentsLossRecord>();
+
+    /// <summary>True when <see cref="ContentsLost"/> has records.</summary>
+    public bool HasContentsLost => _contentsLost is { Count: > 0 };
+
     /// <summary>Hypervelocity debris clouds (empty below ~2.5 km/s or when the solver's hypervelocity model is off).</summary>
     public List<DebrisCloudRecord> DebrisClouds => _clouds ??= new List<DebrisCloudRecord>();
     public bool HasDebrisClouds => _clouds is { Count: > 0 };
@@ -232,6 +266,17 @@ public sealed class HitReplay3D
                 w.Write(c.MaxSpeedMs); w.Write(c.KineticEnergyJ); w.Write(c.TargetPlateIndex); w.Write(c.StandOffM);
                 w.Write(c.LoadRadiusM); w.Write(c.EnergyAtTargetJ); w.Write(c.RuptureEnergyJ); w.Write(c.FragmentLimitMm);
                 w.Write(c.TargetThicknessMm); w.Write((byte)c.Outcome);
+            }
+        }
+        if (HasContentsLost)
+        {
+            // Phase 7 only (ships with contents blocks or burnable structure).
+            w.Write((byte)0x43);
+            w.Write(_contentsLost!.Count);
+            foreach (var c in _contentsLost)
+            {
+                w.Write(c.ModuleIndex); w.Write(c.ModuleId); w.Write(c.BlockIndex); w.Write(c.MaterialKey);
+                w.Write(c.SpilledKg); w.Write(c.VentedKg); w.Write(c.BurnedKg); w.Write(c.Time);
             }
         }
         if (includeProjectileMaterial && ProjectileMaterialHash != 0)

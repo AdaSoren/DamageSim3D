@@ -234,7 +234,7 @@ public sealed class BallisticSolver3D
                     float deposited = (p.KineticEnergyJ(v) - p.KineticEnergyJ(vAfter)) / 1000f;
                     float dmg = MathF.Min(250f, p.CalibreMm * 0.5f + 0.02f * deposited);
                     Emit(endPoint, 0.5f * (v + MathF.Max(vAfter, 1f)));
-                    DamageModule(hit.Index, dmg, _time, SegmentKind.Shell);
+                    DamageModule(hit.Index, dmg, _time, SegmentKind.Shell, pos + dir * enter);
                     if (RecordBreaches)
                     {
                         float hd = p.CalibreMm * 1.2f / 1000f;
@@ -616,7 +616,7 @@ public sealed class BallisticSolver3D
             float path = hit.TExit - hit.T;
             float absorb = MathF.Min(m.RhaMmPerMetre * path, pen);
             float deposited = energyJ * absorb / penMm;
-            DamageModule(hit.Index, MathF.Min(120f, 1f + 0.25f * deposited / 1000f + 0.02f * energyJ / 1000f), time + hit.T / speed, SegmentKind.DebrisCloud);
+            DamageModule(hit.Index, MathF.Min(120f, 1f + 0.25f * deposited / 1000f + 0.02f * energyJ / 1000f), time + hit.T / speed, SegmentKind.DebrisCloud, origin + dir * hit.T);
             if (RecordBreaches) ModuleBreach(hit.Index, origin + dir * hit.T, 0.02f, SegmentKind.DebrisCloud);
             pen -= absorb;
             if (pen <= 1e-4f) { end = hit.T + path * 0.5f; break; }
@@ -663,7 +663,7 @@ public sealed class BallisticSolver3D
                 float len = to.Length();
                 if (len > 1e-4f && _ship.Bvh.RaycastFirstPlate(point, to / len, 1e-3f, len) != null) dmg *= 0.25f;
             }
-            if (dmg > 0.5f) DamageModule(i, dmg, time, source);
+            if (dmg > 0.5f) DamageModule(i, dmg, time, source, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max));
             if (RecordBreaches && dmg > 15f) ModuleBreach(i, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max), 0.05f + dmg / 300f, source);
         }
     }
@@ -797,7 +797,7 @@ public sealed class BallisticSolver3D
                 float path = hit.TExit - hit.T;
                 float absorb = m.RhaMmPerMetre * path;
                 float dmg = 20f + 0.08f * jetPen + 4f * MathF.Min(path, 3f);
-                DamageModule(hit.Index, dmg, time + hit.T / JetSpeed, SegmentKind.HeatJet);
+                DamageModule(hit.Index, dmg, time + hit.T / JetSpeed, SegmentKind.HeatJet, start + dir * hit.T);
                 if (RecordBreaches)
                 {
                     float jd = MathF.Max(0.02f, p.CalibreMm * 0.3f / 1000f);
@@ -901,7 +901,7 @@ public sealed class BallisticSolver3D
             if (mods[i].Category is not (ComponentCategory.Weapon or ComponentCategory.Sensor)) continue;
             float d = mods[i].Box.DistanceTo(point);
             if (d >= radius) continue;
-            DamageModule(i, 30f * cr * (1f - d / radius), time, SegmentKind.HeFragment);
+            DamageModule(i, 30f * cr * (1f - d / radius), time, SegmentKind.HeFragment, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max));
             if (RecordBreaches) ModuleBreach(i, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max), 0.05f, SegmentKind.HeFragment);
         }
     }
@@ -934,7 +934,7 @@ public sealed class BallisticSolver3D
                 float path = hit.TExit - hit.T;
                 float vEff = speed * MathF.Sqrt(MathF.Max(pen / penMm, 0f));
                 float ke = 0.5f * massKg * vEff * vEff / 1000f;
-                DamageModule(hit.Index, 1f + 0.25f * ke, time + hit.T / speed, kind);
+                DamageModule(hit.Index, 1f + 0.25f * ke, time + hit.T / speed, kind, origin + dir * hit.T);
                 if (RecordBreaches) ModuleBreach(hit.Index, origin + dir * hit.T, 0.02f, kind);
                 float absorb = m.RhaMmPerMetre * path;
                 if (absorb >= pen) { end = hit.T + path * (pen / MathF.Max(absorb, 1e-6f)); pen = 0f; break; }
@@ -986,7 +986,7 @@ public sealed class BallisticSolver3D
 
     // ---------------------------------------------------------------- module damage & hazards
 
-    private void DamageModule(int index, float damage, float time, SegmentKind source)
+    private void DamageModule(int index, float damage, float time, SegmentKind source, Vector3? at = null)
     {
         float before = _state.Hp[index];
         if (before <= 0f || damage <= 0f) return;
@@ -1029,7 +1029,78 @@ public sealed class BallisticSolver3D
                     _replay.Events.Add(new ReplayEvent(EventKind.ReactorBreach, time, c, Note: $"{m.Name} breached — containment lost"));
                 break;
         }
+        // Phase 7 (ships with contents blocks or burnable structure only; no random draws, so nothing else changes).
+        if (_state.ContentsKg != null) ContentsHit(index, damage, destroyed, at ?? c, time);
     }
+
+    /// <summary>Phase 7: share of a breached contents block's remaining mass lost per hit, on top of the hit's share of the module's HP.</summary>
+    public const float ContentsLossPerHit = 0.1f;
+
+    /// <summary>Phase 7: share of a module's HP one hit must take to light its burnable structure (a hit on a burning or destroyed module always does).</summary>
+    public const float MetalIgnitionHpShare = 0.25f;
+
+    /// <summary>
+    /// Phase 7: contents and structure lost at the hit. The breached block is the one whose solid holds <paramref name="at"/>
+    /// (else the nearest); a destroyed module breaches every block. A block loses (remaining) × min(1, <see cref="ContentsLossPerHit"/>
+    /// + the hit's share of the module's HP), all of it when the module is destroyed. Of that, when the module is on fire, the
+    /// self-oxidised share burns; the rest is vented (a gas or a cryogen: density below 100 kg/m³ or boiling point below 250 K)
+    /// or spilled. Burnable structure lights when the hit takes <see cref="MetalIgnitionHpShare"/> of the HP, the module is on
+    /// fire or destroyed; then the hit's share of the remaining structure burns (half of it when destroyed).
+    /// </summary>
+    private void ContentsHit(int index, float damage, bool destroyed, Vector3 at, float time)
+    {
+        var m = _ship.Modules[index];
+        float frac = destroyed ? 1f : Math.Clamp(damage / MathF.Max(m.MaxHp, 1f), 0f, 1f);
+        float sof = m.Spec.SelfOxidisedFraction ?? 0f;
+        var kg = _state.ContentsKg!;
+        if (m.ContentsBlocks is { Count: > 0 } blocks)
+        {
+            ContentsBlock? only = null;
+            if (!destroyed)
+            {
+                float best = float.MaxValue;
+                foreach (var b in blocks)
+                {
+                    float d = b.Solid.Contains(at) ? -1f : b.Solid.Bounds.DistanceTo(at);
+                    if (d < best) { best = d; only = b; }
+                }
+            }
+            foreach (var b in blocks)
+            {
+                if (only != null && !ReferenceEquals(b, only)) continue;
+                float rem = kg[b.Index];
+                _state.BlockBreached![b.Index] = true;
+                if (rem <= 0f) continue;
+                float lost = destroyed ? rem : rem * MathF.Min(1f, ContentsLossPerHit + frac);
+                kg[b.Index] = rem - lost;
+                var mat = b.Material;
+                bool combustible = mat is { } cm ? double.IsFinite(cm.HeatOfCombustionJKg) && cm.HeatOfCombustionJKg > 0 : m.Category == ComponentCategory.FuelTank;
+                bool volatileGas = mat is { } vm && (vm.DensityKgM3 < 100 || (double.IsFinite(vm.BoilingPointK) && vm.BoilingPointK < 250));
+                float burned = _state.OnFire[index] && combustible ? lost * sof : 0f;
+                float vented = volatileGas ? lost - burned : 0f;
+                float spilled = volatileGas ? 0f : lost - burned;
+                ContentsLostAdd(new ContentsLossRecord(index, m.Id, b.Index, b.MaterialKey ?? "", spilled, vented, burned, time));
+            }
+        }
+        if (_state.BurnableKg![index] > 0f)
+        {
+            bool lit = _state.MetalFire![index] || destroyed || _state.OnFire[index] || frac >= MetalIgnitionHpShare;
+            if (lit)
+            {
+                if (!_state.MetalFire[index])
+                {
+                    _state.MetalFire[index] = true;
+                    _replay.Events.Add(new ReplayEvent(EventKind.MetalFire, time, m.Box.Center, Note: $"{m.Name} structure burning"));
+                }
+                float rem = _state.BurnableKg[index];
+                float burned = rem * (destroyed ? 0.5f : frac);
+                _state.BurnableKg[index] = rem - burned;
+                if (burned > 0f) ContentsLostAdd(new ContentsLossRecord(index, m.Id, -1, m.BurnableMaterialKey ?? "", 0f, 0f, burned, time));
+            }
+        }
+    }
+
+    private void ContentsLostAdd(ContentsLossRecord r) => _replay.ContentsLost.Add(r);
 
     private void ProcessDetonations()
     {

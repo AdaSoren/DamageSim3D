@@ -75,7 +75,26 @@ public static class DamageSnapshot
             h.Add(m.Id); h.Add((int)m.Category); h.Add(m.Spec.MassKg); h.Add(m.MaxHp); h.Add(m.Box.Min); h.Add(m.Box.Max); h.Add((int)m.Compartment);
             if (m.Spec.Material != null) { h.Add("mat"); h.Add(unchecked((long)m.Spec.Material.ContentHash())); }
             if (m.Spec.Contents != null) { h.Add("contents"); h.Add(unchecked((long)m.Spec.Contents.ContentHash())); }
+            // Placed-ship and phase 7 data, only when given, so other ships keep their fingerprint.
+            if (m.SpaceIndex >= 0) { h.Add("space"); h.Add(m.SpaceIndex); }
+            if (m.Solids is { Count: > 0 } solids)
+            {
+                h.Add("solids"); h.Add(solids.Count);
+                foreach (var so in solids)
+                {
+                    h.Add((int)so.Shape); h.Add(so.Centre); h.Add(so.Axis.X); h.Add(so.Axis.Y); h.Add(so.Length); h.Add(so.Width); h.Add(so.Height);
+                    h.Add(so.Elliptic ? 1 : 0); h.Add(so.HollowLength); h.Add(so.HollowWidth); h.Add(so.SpanFrom); h.Add(so.SpanTo);
+                    h.Add(so.IsContents ? 1 : 0); h.Add(so.MaterialKey ?? "");
+                    h.Add(so.Profile?.Count ?? 0);
+                    if (so.Profile != null) foreach (var q in so.Profile) { h.Add(q.X); h.Add(q.Y); }
+                }
+            }
+            if (m.ContentsBlocks is { } blocks)
+                foreach (var b in blocks) { h.Add("block"); h.Add(b.MassKg); h.Add(unchecked((long)(b.Material?.ContentHash() ?? 0))); }
+            if (m.Spec.SelfOxidisedFraction is { } sof) { h.Add("sof"); h.Add(sof); }
+            if (m.BurnableMassKg > 0) { h.Add("burnable"); h.Add(m.BurnableMassKg); h.Add(unchecked((long)m.BurnableMaterial!.ContentHash())); }
         }
+        if (s.IsPlaced) { h.Add("spaces"); h.Add(ship.SpaceBoundsX.Count); foreach (float x in ship.SpaceBoundsX) h.Add(x); }
         h.Add(ship.BulkheadStations.Count);
         foreach (float x in ship.BulkheadStations) h.Add(x);
         h.Add(ship.HullVertices.Count);
@@ -245,6 +264,16 @@ public static class DamageSnapshot
             last = i;
         }
         SnapshotIO.WriteVarLong(w, s.ShotsFired);
+        // Phase 7 state, only for ships that have it (the model fingerprint fixes which ships do), so other blobs keep their bytes.
+        if (s.ContentsKg != null)
+        {
+            SnapshotIO.WriteVarLong(w, s.ContentsKg.Length);
+            foreach (float kg in s.ContentsKg) w.Write(kg);
+            SnapshotIO.WriteBits(w, s.BlockBreached!);
+            SnapshotIO.WriteVarLong(w, s.BurnableKg!.Length);
+            foreach (float kg in s.BurnableKg) w.Write(kg);
+            SnapshotIO.WriteBits(w, s.MetalFire!);
+        }
     }
 
     internal static void ReadDamageState(BinaryReader r, ShipDamageState s)
@@ -267,6 +296,17 @@ public static class DamageSnapshot
             s.PlateHits[idx] = SnapshotIO.ReadVarInt(r);
         }
         s.ShotsFired = SnapshotIO.ReadVarInt(r);
+        if (s.ContentsKg != null)
+        {
+            int nb = SnapshotIO.ReadVarInt(r);
+            if (nb != s.ContentsKg.Length) throw new SnapshotFormatException($"contents block count {nb} does not match this ship ({s.ContentsKg.Length})");
+            for (int i = 0; i < nb; i++) s.ContentsKg[i] = r.ReadSingle();
+            SnapshotIO.ReadBits(r, s.BlockBreached!);
+            int nm = SnapshotIO.ReadVarInt(r);
+            if (nm != s.BurnableKg!.Length) throw new SnapshotFormatException($"burnable module count {nm} does not match this ship ({s.BurnableKg.Length})");
+            for (int i = 0; i < nm; i++) s.BurnableKg[i] = r.ReadSingle();
+            SnapshotIO.ReadBits(r, s.MetalFire!);
+        }
     }
 
     /// <summary>64-bit FNV-1a.</summary>

@@ -25,9 +25,17 @@ public static class ShipFuel
     public static GasFireConfig Apply(ShipModel ship, GasFireConfig config)
     {
         double wRho = 0, sRho = 0, wHoc = 0, sHoc = 0, wO2 = 0, sO2 = 0, wBurn = 0, sBurn = 0, ign = double.PositiveInfinity;
+        double wSof = 0, sSof = 0, wAll = 0;
         bool any = false;
         foreach (var m in ship.Modules)
         {
+            if (m.Category == ComponentCategory.FuelTank)
+            {
+                // Phase 7: self-oxidised share, mass-weighted over every fuel tank (unset = 0).
+                double wt = Math.Max(m.Spec.MassKg, 1e-3);
+                wAll += wt;
+                if (m.Spec.SelfOxidisedFraction is { } f) { wSof += wt; sSof += wt * f; }
+            }
             if (m.Category != ComponentCategory.FuelTank || m.Spec.Contents is not { } c) continue;
             any = true;
             double w = Math.Max(m.Spec.MassKg, 1e-3);
@@ -38,12 +46,18 @@ public static class ShipFuel
             // Burn rate: only from a materials-file entry (fire.burnRateScale), never derived.
             if (c.Resolution is { } r && Ok(r.BurnRateScale)) { wBurn += w; sBurn += w * r.BurnRateScale; }
         }
-        if (!any) return config;
+        if (!any && wSof == 0) return config;
         var cfg = config.Clone();
         if (wRho > 0) cfg.FuelDensity = sRho / wRho;
         if (wHoc > 0) cfg.FuelHeatOfCombustion = sHoc / wHoc;
         if (wO2 > 0) cfg.StoichO2PerFuel = Math.Max(0.1, sO2 / wO2);
         if (double.IsFinite(ign)) cfg.IgnitionTemperature = ign;
+        if (wSof > 0)
+        {
+            // Fuel that brings its own oxidiser needs that much less O₂ from the air (floor: 1% of the demand, never 0).
+            double sof = sSof / wAll;
+            cfg.StoichO2PerFuel = Math.Max(0.01 * cfg.StoichO2PerFuel, cfg.StoichO2PerFuel * (1 - sof));
+        }
         if (wBurn > 0)
         {
             double k = sBurn / wBurn;

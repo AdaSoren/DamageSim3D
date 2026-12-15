@@ -162,6 +162,34 @@ public sealed record ComponentSpec(string Id, string Name, ComponentCategory Cat
 
     /// <summary>Contents named by key (<see cref="ShipSpec.Materials"/>, then the materials database). Wins over <see cref="Contents"/>.</summary>
     public string? ContentsKey { get; init; }
+
+    /// <summary>
+    /// Placed ship (docs/placed-ship.md): the component's solids, ship frame. Null or empty: the component is packed as before.
+    /// Given: the component is not packed; its hitbox is its solids, its volume (<see cref="Module.VolumeM3"/>) the sum of the
+    /// solids less their hollows, and its compartment the space holding its solids' bounding-box centre X. Solids with
+    /// <see cref="SolidSpec.IsContents"/> are its contents blocks (phase 7).
+    /// </summary>
+    public IReadOnlyList<SolidSpec>? Solids { get; init; }
+
+    /// <summary>
+    /// Phase 7: share (0..1) of the contents that brings its own oxidiser (solid propellant, a monopropellant, a mixed spill) and
+    /// so burns without outside O₂. Null: 0. Lowers the gas sim's O₂ demand for the ship's fuel and sets how much of a spill
+    /// burns at the hit when the module is on fire.
+    /// </summary>
+    public float? SelfOxidisedFraction { get; init; }
+
+    /// <summary>
+    /// Phase 7: mass (kg) of the module's structure that can burn (a magnesium, aluminium or titanium casing), a second fuel
+    /// apart from the tank's contents. Null or 0: none. Burns only when its material (<see cref="BurnableMaterialKey"/>, else
+    /// the structure material) has a heat of combustion.
+    /// </summary>
+    public float? BurnableMassKg { get; init; }
+
+    /// <summary>Phase 7: material key of the burnable structure (<see cref="BurnableMassKg"/>); null: the structure material (<see cref="MaterialKey"/> / <see cref="Material"/>).</summary>
+    public string? BurnableMaterialKey { get; init; }
+
+    /// <summary>True when the component has solids (it is placed, not packed).</summary>
+    public bool IsPlaced => Solids is { Count: > 0 };
 }
 
 /// <summary>A Pulsar4X-style ship specification the 3D layout is built from.</summary>
@@ -208,6 +236,29 @@ public sealed record ShipSpec(
     public MaterialSpec GetMaterial(string key) =>
         TryGetMaterial(key, out var s) ? s : throw new MaterialKeyNotFoundException(key, "ShipSpec.Materials",
             $"Material key '{key}' is not in the material table of ship '{Id}' ({(Materials is { Count: > 0 } t ? string.Join(", ", t.Keys.OrderBy(k => k, StringComparer.Ordinal)) : "empty")}).");
+
+    /// <summary>
+    /// Placed ship (docs/placed-ship.md): hull stations, aft to fore, in the caller's frame (+X nose, +Y port, +Z up, origin
+    /// where the caller puts it; metres). At least 2, X strictly ascending; between stations the hull is linear. Null: the
+    /// built-in octagon hull centred on the origin, from <see cref="LengthM"/>, <see cref="BeamM"/> and <see cref="HeightM"/>.
+    /// Given: the hull mesh, <see cref="ShipLayout3DBuilder.SectionAt"/>, <see cref="ShipLayout3DBuilder.InsideHull"/>,
+    /// <see cref="ShipLayout3DBuilder.HullVolumeBetween"/> and the gas spaces come from them, and the built model's spec has
+    /// <see cref="LengthM"/> = last X − first X and <see cref="BeamM"/> = the widest YPort − YStarboard (<see cref="HeightM"/> is
+    /// kept when positive, else 2 × the largest ZHalf).
+    /// </summary>
+    public IReadOnlyList<HullStationSpec>? Stations { get; init; }
+
+    /// <summary>
+    /// Placed ship: X of each transverse bulkhead, metres, strictly ascending and strictly inside the hull. The spaces between
+    /// them (and the hull's ends) are the compartments, aft to fore. Null: the four bulkheads at 0.05, 0.32, 0.64 and 0.84 of L.
+    /// </summary>
+    public IReadOnlyList<float>? BulkheadX { get; init; }
+
+    /// <summary>True when any placed-ship field is set (<see cref="Stations"/>, <see cref="BulkheadX"/> or a component's <see cref="ComponentSpec.Solids"/>).</summary>
+    public bool IsPlaced => Stations != null || BulkheadX != null || Components.Any(c => c.IsPlaced);
+
+    /// <summary>The hull's aft and fore X: the first and last station, else ±<see cref="LengthM"/>/2.</summary>
+    public (float Aft, float Fore) HullExtentX => Stations is { Count: >= 2 } st ? (st[0].X, st[^1].X) : (-LengthM * 0.5f, LengthM * 0.5f);
 
     /// <summary>Rough displacement estimate (tonnes) from the hull envelope.</summary>
     public float EstimatedTonnage => LengthM * BeamM * HeightM * 0.55f * 0.35f;
