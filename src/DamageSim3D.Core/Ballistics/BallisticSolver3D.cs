@@ -1033,16 +1033,17 @@ public sealed class BallisticSolver3D
         if (_state.ContentsKg != null) ContentsHit(index, damage, destroyed, at ?? c, time);
     }
 
-    /// <summary>Phase 7: share of a breached contents block's remaining mass lost per hit, on top of the hit's share of the module's HP.</summary>
-    public const float ContentsLossPerHit = 0.1f;
+    /// <summary>Phase 7: share of a contents block's remaining mass lost when it is first breached, on top of the hit's share of the module's HP.</summary>
+    public const float ContentsLossOnBreach = 0.05f;
 
     /// <summary>Phase 7: share of a module's HP one hit must take to light its burnable structure (a hit on a burning or destroyed module always does).</summary>
     public const float MetalIgnitionHpShare = 0.25f;
 
     /// <summary>
     /// Phase 7: contents and structure lost at the hit. The breached block is the one whose solid holds <paramref name="at"/>
-    /// (else the nearest); a destroyed module breaches every block. A block loses (remaining) × min(1, <see cref="ContentsLossPerHit"/>
-    /// + the hit's share of the module's HP), all of it when the module is destroyed. Of that, when the module is on fire, the
+    /// (else the nearest); a destroyed module breaches every block. A block loses (remaining) × min(1, the hit's share of the module's
+    /// HP, plus <see cref="ContentsLossOnBreach"/> on its first breach), all of it when the module is destroyed. Records are summed
+    /// per module and block over the shot. Of that, when the module is on fire, the
     /// self-oxidised share burns; the rest is vented (a gas or a cryogen: density below 100 kg/m³ or boiling point below 250 K)
     /// or spilled. Burnable structure lights when the hit takes <see cref="MetalIgnitionHpShare"/> of the HP, the module is on
     /// fire or destroyed; then the hit's share of the remaining structure burns (half of it when destroyed).
@@ -1069,9 +1070,10 @@ public sealed class BallisticSolver3D
             {
                 if (only != null && !ReferenceEquals(b, only)) continue;
                 float rem = kg[b.Index];
-                _state.BlockBreached![b.Index] = true;
+                bool first = !_state.BlockBreached![b.Index];
+                _state.BlockBreached[b.Index] = true;
                 if (rem <= 0f) continue;
-                float lost = destroyed ? rem : rem * MathF.Min(1f, ContentsLossPerHit + frac);
+                float lost = destroyed ? rem : rem * MathF.Min(1f, frac + (first ? ContentsLossOnBreach : 0f));
                 kg[b.Index] = rem - lost;
                 var mat = b.Material;
                 bool combustible = mat is { } cm ? double.IsFinite(cm.HeatOfCombustionJKg) && cm.HeatOfCombustionJKg > 0 : m.Category == ComponentCategory.FuelTank;
@@ -1100,7 +1102,19 @@ public sealed class BallisticSolver3D
         }
     }
 
-    private void ContentsLostAdd(ContentsLossRecord r) => _replay.ContentsLost.Add(r);
+    /// <summary>Adds to the shot's record for the same module and block (one record each per shot), else appends.</summary>
+    private void ContentsLostAdd(ContentsLossRecord r)
+    {
+        var list = _replay.ContentsLost;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var o = list[i];
+            if (o.ModuleIndex != r.ModuleIndex || o.BlockIndex != r.BlockIndex) continue;
+            list[i] = o with { SpilledKg = o.SpilledKg + r.SpilledKg, VentedKg = o.VentedKg + r.VentedKg, BurnedKg = o.BurnedKg + r.BurnedKg };
+            return;
+        }
+        list.Add(r);
+    }
 
     private void ProcessDetonations()
     {
