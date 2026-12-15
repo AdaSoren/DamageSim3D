@@ -89,6 +89,19 @@ The body uses zig-zag varints for integers and masses, and raw IEEE floats and d
 - **Solver RNG state.** None is needed: the ballistic solver seeds its RNG from each `ShotRequest`, and the gas / fire
   simulation uses no RNG.
 
+## Placed ships and phase 7 state
+
+A ship with contents blocks or burnable structure ([placed-ship.md](placed-ship.md)) stores the following after the damage
+state, still in format version 1:
+
+- each block's kg left;
+- each block's breach flag;
+- each module's burnable kg left;
+- each module's metal-fire flag.
+
+The model fingerprint covers the placed-ship data, so the section is present exactly for ships that have that data. Other
+ships' blobs are byte-identical to before.
+
 ## Versioning
 
 - Readers accept every format version up to their own `FormatVersion` and refuse newer ones with a reason.

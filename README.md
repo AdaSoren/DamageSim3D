@@ -89,6 +89,25 @@ The builder works from a `ShipSpec`: hull length, beam and height; five armour z
   - Reactors, magazines, the bridge and sensors ride the centre lane. Fuel, cargo, crew, engines and weapons go outboard.
 - **BVH:** one hierarchy over the hull triangles, bulkheads and module boxes. It uses median splits and leaves of 4 or fewer primitives. `RaycastAll` returns hits sorted by distance and allocates nothing.
 
+### Placed ship (caller hull, bulkheads and module solids)
+
+Every field here is optional; with all of them null, the ship is built exactly as above. See
+[docs/placed-ship.md](docs/placed-ship.md).
+
+- **`ShipSpec.Stations`** (`HullStationSpec(X, YStarboard, YPort, ZHalf)`): the hull, linear between stations and lopsided
+  where the outline is.
+- **`ShipSpec.BulkheadX`**: transverse bulkheads at the given X. The spaces between them are the compartments.
+- **`ComponentSpec.Solids`** (`SolidSpec`: Box, Cylinder, Sphere or Bell, with hollows, profiles and spans): a component
+  placed where the caller laid it out. Its hitbox is its exact solids and its volume is theirs; the other components are
+  packed around it.
+- **Phase 7:**
+  - contents blocks (`SolidSpec.IsContents`), each with its own material, breach and loss;
+  - contents lost at the hit (`HitReplay3D.ContentsLost`, gas sim on or off);
+  - `ComponentSpec.SelfOxidisedFraction`;
+  - burnable structure (`ComponentSpec.BurnableMassKg`) as a second fuel (metal fires).
+- **Frame:** a placed ship is built in the caller's frame as given (+X nose, +Y port, +Z up, any origin, metres). Hits,
+  replays and snapshots report those coordinates.
+
 The presets copy the component lists and armour materials of the Pulsar4X Expanse Flashpoint designs (`GameData/scenarios/expanse-flashpoint/designs/shipDesigns.json`). Pulsar's armour thickness value is scaled by 15 to give a belt in mm. Zone multipliers are bow 1.4, belt 1.0, deck 0.7, keel 0.6 and stern 0.5. Masses, volumes and hull sizes are estimates for the prototype.
 
 ### `BallisticSolver3D`
@@ -223,7 +242,7 @@ against 41.1 µs/shot for the pre-gas build on the same machine.
 
 ## Units and axes
 
-Distances are in metres, armour and calibre in mm, mass in kg and speed in m/s. Ship axes are +X bow, +Y port, +Z up, with the origin at the hull centre.
+Distances are in metres, armour and calibre in mm, mass in kg and speed in m/s. Ship axes are +X bow, +Y port, +Z up, with the origin at the hull centre. A placed ship (`ShipSpec.Stations`) keeps the caller's origin: see [docs/placed-ship.md](docs/placed-ship.md#frame-origin-and-units).
 
 ## Licence
 

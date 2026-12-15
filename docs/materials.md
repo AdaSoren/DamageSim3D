@@ -359,6 +359,9 @@ Limits of the layered zones:
 
 ## Modules, contents and fuel
 
+A placed ship's solids can each carry their own `MaterialKey`, and contents blocks (phase 7) each have their own material.
+Self-oxidised fuel and burnable structure are also covered there. See [placed-ship.md](placed-ship.md).
+
 - **`ComponentSpec.Material`** is the module's structure:
   - Absorption per metre is multiplied by the mass efficiency.
   - Fire and hot-gas damage are multiplied by the fire vulnerability.
