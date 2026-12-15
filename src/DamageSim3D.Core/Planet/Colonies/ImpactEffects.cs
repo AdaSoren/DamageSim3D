@@ -4,9 +4,10 @@ namespace DamageSim3D.Core.Planet;
 /// Every constant of the closed-form impact effects and the colony damage model, in one place. Sources:
 /// Collins, Melosh &amp; Marcus (2005), "Earth Impact Effects Program", Meteoritics &amp; Planetary Science 40(6) 817–840
 /// (written "Collins" below); McGetchin et al. (1973) for the ejecta thickness power law; Glasstone &amp; Dolan (1977),
-/// "The Effects of Nuclear Weapons", for overpressure and thermal damage levels. The Collins equations are written from
-/// the published forms as known to the author; the paper could not be re-checked while this was written, so the coefficients
-/// marked "(unchecked)" should be compared with the paper before they are relied on. See docs/planet-impact.md, "Colonies".
+/// "The Effects of Nuclear Weapons", for overpressure and thermal damage levels. The Collins equations below were checked
+/// against the paper's text (equation and table numbers are given with each constant). The fragility strengths, lethalities,
+/// burial factor, fire loss and the structure classes' damage levels are this project's own choices; Collins' Table 4
+/// (airblast damage) is used only as a reference for the overpressure classes. See docs/planet-impact.md, "Colonies".
 /// </summary>
 public static class ImpactEffectConstants
 {
@@ -23,13 +24,13 @@ public static class ImpactEffectConstants
     public const double SoundSpeedAir = 330;
 
     // ---------------------------------------------------------------- fireball and thermal radiation (Collins)
-    /// <summary>Fireball radius R_f = 0.002 E^(1/3) (m, E in J).</summary>
+    /// <summary>Fireball radius R_f = 0.002 E^(1/3) (m, E in J; Collins eq. 32).</summary>
     public const double FireballCoefficient = 0.002;
     /// <summary>Luminous efficiency η: share of the impact energy radiated as heat (Collins use 3e-3).</summary>
     public const double LuminousEfficiency = 3e-3;
-    /// <summary>Thermal thresholds scale with the energy as E_Mt^(1/6) from their 1 Mt values (Collins).</summary>
+    /// <summary>Thermal thresholds scale with the energy as E_Mt^(1/6) from their 1 Mt values (Collins eq. 39).</summary>
     public const double ThermalThresholdExponent = 1.0 / 6.0;
-    /// <summary>1 Mt thermal exposure (J/m²) for first-degree burns (Glasstone &amp; Dolan; Collins table).</summary>
+    /// <summary>1 Mt thermal exposure (J/m²) for first-degree burns (Collins Table 1, from Glasstone &amp; Dolan).</summary>
     public const double FirstDegreeBurn1Mt = 1.3e5;
     /// <summary>1 Mt thermal exposure (J/m²) for second-degree burns.</summary>
     public const double SecondDegreeBurn1Mt = 2.5e5;
@@ -40,36 +41,38 @@ public static class ImpactEffectConstants
     /// <summary>1 Mt thermal exposure (J/m²) at which clothing ignites.</summary>
     public const double ClothingIgnites1Mt = 1.0e6;
 
-    // ---------------------------------------------------------------- seismic (Collins)
-    /// <summary>Seismic magnitude M = 0.67 log10(E) − 5.87 (E in J; a seismic efficiency of 1e-4 is folded in).</summary>
+    // ---------------------------------------------------------------- seismic (Collins eqs. 40–42, Table 2)
+    /// <summary>Seismic magnitude M = 0.67 log10(E) − 5.87 (E in J; a seismic efficiency of 1e-4 is folded in; eq. 40).</summary>
     public const double SeismicSlope = 0.67, SeismicOffset = 5.87;
-    /// <summary>Effective magnitude below 60 km: M − 0.0238 r_km.</summary>
+    /// <summary>Effective magnitude below 60 km: M − 0.0238 r_km (eq. 41a).</summary>
     public const double SeismicNearSlopePerKm = 0.0238;
-    /// <summary>Effective magnitude 60–700 km: M − 0.0048 r_km − 1.1644.</summary>
+    /// <summary>Effective magnitude 60–700 km: M − 0.0048 r_km − 1.1644 (eq. 41b).</summary>
     public const double SeismicMidSlopePerKm = 0.0048, SeismicMidOffset = 1.1644;
     /// <summary>
-    /// Beyond 700 km: M − 1.66 log10(Δ°) − c. The constant c is chosen so the curve is continuous at 700 km (c ≈ 3.20).
-    /// (unchecked) The author recalls 6.399 for the published constant, which would drop the magnitude by about 3 at 700 km;
-    /// continuity was preferred until the paper is checked.
+    /// From 700 km on: M − 1.66 log10(Δ) − 6.399 (eq. 41c), with Δ the epicentral angle in radians, Δ = r / R_E (the paper
+    /// defines Δ only this way: "given in radians by Δ = r/R_E", with eq. 4 and Fig. 1, and uses the same Δ in eqs. 37 and
+    /// 49). The paper's worked example agrees: with radians a Ries-scale impact in L.A. gives an effective magnitude of about
+    /// 3 at Denver and a Chicxulub-scale one about 4.3 at New York ("significant tremors"); with degrees it would be 0.1 and 1.4.
+    /// The published fits do not join: at 700 km the effective magnitude drops by 0.28 (eq. 41b gives M − 4.524, eq. 41c
+    /// M − 4.807 on a 6,371 km Earth). This is kept as published; it is a drop, so shaking still never grows with distance.
     /// </summary>
-    public const double SeismicFarLogSlope = 1.66;
+    public const double SeismicFarLogSlope = 1.66, SeismicFarOffset = 6.399;
     public const double SeismicNearLimitKm = 60, SeismicFarLimitKm = 700;
-    /// <summary>Kilometres per degree of great-circle arc on the Earth.</summary>
-    public const double KmPerDegree = 111.2;
-    /// <summary>Seismic wave speed for arrival times (Collins: 5 km/s).</summary>
+    /// <summary>Seismic wave speed for arrival times (Collins eq. 42: 5 km/s).</summary>
     public const double SeismicSpeed = 5_000;
     /// <summary>
-    /// Effective magnitude → Modified Mercalli intensity, piecewise linear through the middle of each row of the
-    /// Richter/Mercalli table in Collins (1–2: I–II, 2–3: III–IV, 3–4: IV–V, 4–5: VI–VII, 5–6: VII–VIII, 6–7: IX–X,
-    /// 7–8: X–XI, 8–9: XII). (unchecked) Rows as recalled; the table is a rough correspondence in any case.
+    /// Effective magnitude → Modified Mercalli intensity (Collins Table 2, after Richter 1958): piecewise linear through the
+    /// middle of each row, at the mean of the row's intensities. Rows: 0–1 none, 1–2 I, 2–3 I–II, 3–4 III–IV, 4–5 IV–V,
+    /// 5–6 VI–VII, 6–7 VII–VIII, 7–8 IX–X, 8–9 X–XI, 9+ XII. The "none" row is given intensity I (the scale here runs 1–12),
+    /// so the curve is flat at I below magnitude 1.5; it is clamped at XII above 9.5.
     /// </summary>
     public static readonly (double Magnitude, double Mercalli)[] MercalliTable =
-        [(0.5, 1), (1.5, 1.5), (2.5, 3.5), (3.5, 4.5), (4.5, 6.5), (5.5, 7.5), (6.5, 9.5), (7.5, 10.5), (8.5, 12)];
+        [(0.5, 1), (1.5, 1), (2.5, 1.5), (3.5, 3.5), (4.5, 4.5), (5.5, 6.5), (6.5, 7.5), (7.5, 9.5), (8.5, 10.5), (9.5, 12)];
 
     // ---------------------------------------------------------------- airblast (Collins, surface burst)
     /// <summary>p = (p_x r_x / 4 r1)(1 + 3 (r_x/r1)^1.3), r1 = r / E_kt^(1/3): the 1 kt surface-burst fit.</summary>
     public const double BlastPx = 75_000, BlastRx = 290, BlastExponent = 1.3;
-    /// <summary>Glass windows shatter (Pa).</summary>
+    /// <summary>Glass windows shatter (Pa; Collins Table 4).</summary>
     public const double WindowsShatterPa = 6_900;
 
     // ---------------------------------------------------------------- ejecta (Collins after McGetchin et al. 1973)
@@ -105,12 +108,19 @@ public static class ImpactEffectConstants
     /// <summary>Share of an ignited structure that burns down (fire storms and spreading fires are not modelled).</summary>
     public const double FireLossShare = 0.8;
 
-    /// <summary>Overpressure (Pa) that destroys half of the structures of a class (Glasstone &amp; Dolan style levels).</summary>
+    /// <summary>
+    /// Overpressure (Pa) that destroys half of the structures of a class (this project's levels). Compared with Collins
+    /// Table 4 (after Glasstone &amp; Dolan): wood frame interior partitions blown down 22.9 kPa, wood frame almost completely
+    /// collapses 26.8 kPa (Light 24 kPa sits between); multistorey wall-bearing severe cracking 38.5 kPa, collapse 42.6 kPa
+    /// (Medium 41 kPa sits between); multistorey steel-framed office buildings, extreme frame distortion and incipient
+    /// collapse 273 kPa, and highway truss bridges distorted 100 kPa, collapse 121 kPa. Heavy (140 kPa) also stands for
+    /// reinforced concrete and is half destroyed well before the steel-frame row; Hardened has no row in the table.
+    /// </summary>
     public static double BlastStrengthPa(StructureHardness h) => h switch
     {
-        StructureHardness.Light => 24_000,     // ~3.5 psi: light frame, prefab, domes (houses collapse at 3–5 psi)
-        StructureHardness.Medium => 41_000,    // ~6 psi: wall-bearing multistorey, industrial halls
-        StructureHardness.Heavy => 140_000,    // ~20 psi: reinforced concrete, steel frame
+        StructureHardness.Light => 24_000,     // ~3.5 psi: light frame, prefab, domes (Table 4: wood frame 22.9–26.8 kPa)
+        StructureHardness.Medium => 41_000,    // ~6 psi: wall-bearing multistorey, industrial halls (Table 4: 38.5–42.6 kPa)
+        StructureHardness.Heavy => 140_000,    // ~20 psi: reinforced concrete, steel frame (Table 4: steel frame incipient collapse 273 kPa)
         _ => 700_000,                          // ~100 psi: blast-hardened bunkers, silos
     };
 
@@ -304,19 +314,18 @@ public sealed class ImpactEffects
     public double ScaledThermalThreshold(double threshold1Mt) => threshold1Mt * _thermalScale;
 
     // ---------------------------------------------------------------- seismic
-    /// <summary>Effective seismic magnitude at distance r (m).</summary>
+    /// <summary>
+    /// Effective seismic magnitude at distance r (m), Collins eq. 41a–c. Beyond 700 km the epicentral angle Δ = r / R (radians,
+    /// R = <see cref="PlanetRadiusM"/>) is used; the published fits drop by 0.28 at 700 km (see
+    /// <see cref="ImpactEffectConstants.SeismicFarOffset"/>).
+    /// </summary>
     public double EffectiveMagnitude(double r)
     {
         double km = r / 1000, m = SeismicMagnitude;
         if (km < ImpactEffectConstants.SeismicNearLimitKm) return m - ImpactEffectConstants.SeismicNearSlopePerKm * km;
         if (km < ImpactEffectConstants.SeismicFarLimitKm) return m - ImpactEffectConstants.SeismicMidSlopePerKm * km - ImpactEffectConstants.SeismicMidOffset;
-        return m - ImpactEffectConstants.SeismicFarLogSlope * Math.Log10(km / ImpactEffectConstants.KmPerDegree) - SeismicFarOffset;
+        return m - ImpactEffectConstants.SeismicFarLogSlope * Math.Log10(r / PlanetRadiusM) - ImpactEffectConstants.SeismicFarOffset;
     }
-
-    /// <summary>The far-field constant that makes the effective magnitude continuous at 700 km (see <see cref="ImpactEffectConstants.SeismicFarLogSlope"/>).</summary>
-    public static double SeismicFarOffset { get; } =
-        ImpactEffectConstants.SeismicMidSlopePerKm * ImpactEffectConstants.SeismicFarLimitKm + ImpactEffectConstants.SeismicMidOffset
-        - ImpactEffectConstants.SeismicFarLogSlope * Math.Log10(ImpactEffectConstants.SeismicFarLimitKm / ImpactEffectConstants.KmPerDegree);
 
     /// <summary>Modified Mercalli intensity (1–12, continuous) at distance r.</summary>
     public double Mercalli(double r) => MercalliOf(EffectiveMagnitude(r));

@@ -51,8 +51,10 @@ public class ColonyDamageTests(ITestOutputHelper output)
         Near(208_812, r.SecondDegreeBurnsM, "second-degree burns");
         Near(121_951, r.ClothingIgnitesM, "clothing ignites");
         Near(144_674, r.PlywoodIgnitesM, "plywood ignites");
-        Near(331_466, r.Mercalli7M, "Mercalli VII");
-        Near(71_049, r.Mercalli9M, "Mercalli IX");
+        // Mercalli through Table 2 (row midpoints): VII at effective magnitude 6.0 → r = (7.755 − 1.1644 − 6.0)/0.0048 = 123.1 km;
+        // IX at magnitude 7.25 → r = (7.755 − 7.25)/0.0238 = 21.2 km.
+        Near(123_132, r.Mercalli7M, "Mercalli VII");
+        Near(21_237, r.Mercalli9M, "Mercalli IX");
         // Crater scaling on rock at 45°: D_tc = 10.42 km, final (complex) 14.21 km; ejecta D_tc⁴/(112 r³) is 1 m at 47.2 km.
         Near(10_416, fx.TransientCraterDiameterM, "transient crater diameter m");
         Near(14_208, ImpactEffects.CollinsFinalCraterDiameterM(fx.TransientCraterDiameterM), "final crater diameter m");
@@ -78,8 +80,51 @@ public class ColonyDamageTests(ITestOutputHelper output)
         Assert.Equal(1, fx.FireballVisibleFraction(0), 9);
         Assert.Equal(0, fx.ThermalExposure(fx.FireballHorizonM + 1_000));
         Assert.True(fx.ThermalExposure(fx.FireballHorizonM - 50_000) > 0);
-        // The seismic curve is continuous at 60 km (published fit, 0.02 step) and at 700 km (by construction).
-        Assert.Equal(fx.EffectiveMagnitude(699_999), fx.EffectiveMagnitude(700_001), 3);
+        // The published fits nearly join at 60 km (0.0238·60 = 1.428 vs 0.0048·60 + 1.1644 = 1.452: a 0.0244 drop) and drop by
+        // 0.283 at 700 km (eq. 41b: 0.0048·700 + 1.1644 = 4.5244; eq. 41c: 1.66·log10(700/6371) + 6.399 = 4.8069).
+        Assert.Equal(0.0244, fx.EffectiveMagnitude(59_999.999) - fx.EffectiveMagnitude(60_000), 4);
+        Assert.Equal(0.2825, fx.EffectiveMagnitude(699_999.999) - fx.EffectiveMagnitude(700_000), 4);
+    }
+
+    /// <summary>Collins Table 2 rows: the curve passes through each row's middle at the mean of its intensities.</summary>
+    [Fact]
+    public void Mercalli_FollowsCollinsTable2()
+    {
+        (double M, double I)[] rows = [(0, 1), (0.5, 1), (1.5, 1), (2.5, 1.5), (3.5, 3.5), (4.5, 4.5), (5.5, 6.5), (6.5, 7.5), (7.5, 9.5), (8.5, 10.5), (9.5, 12), (11, 12)];
+        foreach (var (m, i) in rows) Assert.Equal(i, ImpactEffects.MercalliOf(m), 12);
+        // Linear between rows: magnitude 3 → (1.5 + 3.5)/2 = 2.5; 6 → 7; 7 → 8.5; 9 → 11.25.
+        Assert.Equal(2.5, ImpactEffects.MercalliOf(3), 12);
+        Assert.Equal(7, ImpactEffects.MercalliOf(6), 12);
+        Assert.Equal(8.5, ImpactEffects.MercalliOf(7), 12);
+        Assert.Equal(11.25, ImpactEffects.MercalliOf(9), 12);
+        double last = 0;
+        for (double m = -2; m < 12; m += 0.01) { double i = ImpactEffects.MercalliOf(m); Assert.True(i >= last); last = i; }
+    }
+
+    /// <summary>
+    /// Eq. 41c by hand for the reference impact (M = 7.7554) on a 6,371 km Earth, Δ = r / R_E in radians:
+    /// 1,000 km: log10(0.15696) = −0.80421 → 7.7554 + 1.33499 − 6.399 = 2.6914 (Mercalli 1.88);
+    /// 2,000 km: log10(0.31392) = −0.50318 → 2.1917 (1.35); 5,000 km: log10(0.78481) = −0.10524 → 1.5311 (1.02).
+    /// The near and middle ranges: 30 km 7.0414 (8.58), 100 km 6.1110 (7.11), 300 km 5.1510 (5.80).
+    /// </summary>
+    [Fact]
+    public void EffectiveMagnitude_MatchesEquation41_InAllThreeRanges()
+    {
+        var fx = new ImpactEffects(Reference, R, 9.81);
+        foreach (var (km, m, i) in new[] { (30.0, 7.0414, 8.583), (100, 6.1110, 7.111), (300, 5.1510, 5.802),
+                                           (1000, 2.6914, 1.883), (2000, 2.1917, 1.346), (5000, 1.5311, 1.016) })
+        {
+            output.WriteLine($"{km} km: effective magnitude {fx.EffectiveMagnitude(km * 1000):F4} (expected {m}), Mercalli {fx.Mercalli(km * 1000):F3} (expected {i})");
+            Assert.Equal(m, fx.EffectiveMagnitude(km * 1000), 3);
+            Assert.Equal(i, fx.Mercalli(km * 1000), 2);
+        }
+        // Within each range Mercalli never increases with distance; across the boundaries it only drops.
+        foreach (var (a, b) in new[] { (0.0, 59_999.0), (60_000.0, 699_999.0), (700_000.0, Math.PI * R) })
+        {
+            double last = double.MaxValue;
+            for (double d = a; d <= b; d += (b - a) / 2000) { double i = fx.Mercalli(d); Assert.True(i <= last + 1e-12, $"Mercalli rises at {d / 1000:F1} km"); last = i; }
+        }
+        Assert.True(fx.Mercalli(700_000) < fx.Mercalli(699_999.999));
     }
 
     [Fact]
