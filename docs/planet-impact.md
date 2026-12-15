@@ -404,10 +404,22 @@ constants are in `ImpactEffectConstants`.
    arrives. Thresholds are given for 1 Mt and scale as E_Mt^⅙ (× 6.1 for the reference impact). Ignited structures lose
    80 % (spreading fires and fire storms are not modelled). Anything under 0.3 m of cover is spared.
 5. **Seismic shaking.** Magnitude M = 0.67 log₁₀ E − 5.87 (7.76 for the reference impact). Effective magnitude at distance:
-   M − 0.0238 r_km below 60 km, M − 0.0048 r_km − 1.1644 from 60 to 700 km, and M − 1.66 log₁₀ Δ° − c beyond (see the note on
-   c below). The effective magnitude becomes a Modified Mercalli intensity through Collins' magnitude/intensity table
-   (piecewise linear through the middle of each row), and each class has the intensity that destroys half of it. Burial does
-   not help.
+   M − 0.0238 r_km below 60 km (eq. 41a), M − 0.0048 r_km − 1.1644 from 60 to 700 km (41b), and M − 1.66 log₁₀ Δ − 6.399
+   from 700 km on (41c), where Δ = r / R_E is the epicentral angle in radians (the paper's definition of Δ, used with its
+   eqs. 4, 37 and 49; its worked example only works out with radians: a Ries-scale impact in L.A. gives an effective magnitude
+   of about 3 at Denver, a Chicxulub-scale one about 4.3 at New York, against 0.1 and 1.4 with degrees). The published fits
+   do not join: the effective magnitude drops by 0.28 at 700 km (from M − 4.524 to M − 4.807) and by 0.02 at 60 km. This is
+   kept as published; both are drops, so shaking still never grows with distance. The effective magnitude becomes a Modified
+   Mercalli intensity through Collins' Table 2 (after Richter 1958), piecewise linear through the middle of each row at the
+   mean of its intensities:
+
+   | Richter magnitude | 0–1 | 1–2 | 2–3 | 3–4 | 4–5 | 5–6 | 6–7 | 7–8 | 8–9 | 9+ |
+   |---|---|---|---|---|---|---|---|---|---|---|
+   | Mercalli (Table 2) | none | I | I–II | III–IV | IV–V | VI–VII | VII–VIII | IX–X | X–XI | XII |
+   | point used (magnitude → intensity) | 0.5 → 1 | 1.5 → 1 | 2.5 → 1.5 | 3.5 → 3.5 | 4.5 → 4.5 | 5.5 → 6.5 | 6.5 → 7.5 | 7.5 → 9.5 | 8.5 → 10.5 | 9.5 → 12 |
+
+   The "none" row is given intensity I (the scale here runs 1–12); the curve is clamped at I below and XII above. Each class
+   has the intensity that destroys half of it (this project's values). Burial does not help.
 
 Each mechanism gives, per structure class, a share destroyed through a fragility curve: 1 / (1 + (x₅₀ / x)^4.8) for
 overpressure, heat and ejecta (about a log-normal with β = 0.35), and 1 / (1 + exp(−(I − I₅₀) / 0.45)) for the Mercalli
@@ -421,8 +433,14 @@ airblast damage level is at most 6.9 kPa, where windows break).
 | Heavy (reinforced concrete, steel frame) | 140 kPa (20 psi) | 2.7e6 J/m² | 1.5 m | 10.5 |
 | Hardened (bunkers) | 700 kPa (100 psi) | does not burn | 4 m | 11.3 |
 
-The airblast levels follow Glasstone & Dolan style damage levels (windows at 1 psi, houses collapsing at 3–5 psi,
-reinforced concrete at 10–20 psi and more); the rest are this project's choices, not from the paper.
+The airblast levels are this project's choices, compared with Collins' Table 4 (air blast damage, after Glasstone & Dolan
+1977): glass windows shatter at 6.9 kPa; wood frame buildings lose interior partitions and roofs at 22.9 kPa and almost
+completely collapse at 26.8 kPa (Light, 24 kPa, sits between); multistorey wall-bearing buildings crack severely at 38.5 kPa
+and collapse at 42.6 kPa (Medium, 41 kPa, sits between); highway truss bridges distort at 100 kPa and collapse at 121 kPa;
+multistorey steel-framed office buildings reach extreme frame distortion and incipient collapse at 273 kPa. Heavy (140 kPa)
+also stands for reinforced concrete and so is set below the steel-frame row; Table 4 has no row for blast-hardened
+structures (Hardened, 700 kPa). None of the levels was changed by the comparison. The heat, ejecta and Mercalli levels,
+the fragility spreads, the lethalities, the burial factor and the fire loss are this project's choices, not from the paper.
 
 **Combining.** Each colony is sampled at 19 fixed points spread evenly over its footprint (a sunflower pattern, no random
 numbers); structures and people are spread evenly too. At each point the mechanisms act as independent hazards: a structure
@@ -444,17 +462,17 @@ destroyed, 25 % damaged or 0.1 % of people killed.
 
 | colony | km | people | structures destroyed | killed | main cause | overpressure | heat | Mercalli | ejecta |
 |---|---|---|---|---|---|---|---|---|---|
-| Crater Outpost | 2.5 | 2,000 | 100 % | 100 % | crater | 327 MPa | 717 MJ/m² | 10.8 | 30 m |
-| Rim Station | 8 | 2,000 | 98.7 % | 80.7 % | ejecta | 22.7 MPa | 717 MJ/m² | 10.6 | 5.4 m |
-| Ridge Mine | 12.5 | 2,000 | 95.1 % | 75.9 % | ejecta | 8.2 MPa | 662 MJ/m² | 10.5 | 1.4 m |
-| Harbour | 40 | 250,000 | 93.4 % | 56.5 % | airblast | 605 kPa | 64 MJ/m² | 9.8 | 4 cm |
-| New Kiruna | 120 | 250,000 | 82.7 % | 39.7 % | airblast | 61 kPa | 6.3 MJ/m² | 8.5 | 1.6 mm |
-| Capital | 300 | 5,000,000 | 0.8 % (91 % damaged) | 0.2 % | airblast | 12 kPa | 0.34 MJ/m² | 7.2 | 0.1 mm |
-| Far Plains | 800 | 250,000 | 0 % (2 % damaged) | 0 % | none | 3.1 kPa | 0 | 4.1 | |
-| Far Reach | 2,500 | 5,000,000 | 0 % | 0 % | none | 0.85 kPa | 0 | 3.1 | |
+| Crater Outpost | 2.5 | 2,000 | 100 % | 100 % | crater | 327 MPa | 717 MJ/m² | 9.7 | 30 m |
+| Rim Station | 8 | 2,000 | 97.4 % | 78.7 % | ejecta | 22.7 MPa | 717 MJ/m² | 9.6 | 5.4 m |
+| Ridge Mine | 12.5 | 2,000 | 91.4 % | 73.5 % | ejecta | 8.2 MPa | 662 MJ/m² | 9.4 | 1.4 m |
+| Harbour | 40 | 250,000 | 92.0 % | 52.4 % | airblast | 605 kPa | 64 MJ/m² | 8.1 | 4 cm |
+| New Kiruna | 120 | 250,000 | 81.8 % | 38.9 % | airblast | 61 kPa | 6.3 MJ/m² | 7.0 | 1.6 mm |
+| Capital | 300 | 5,000,000 | 0.4 % (89 % damaged) | 0.2 % | airblast | 12 kPa | 0.34 MJ/m² | 5.8 | 0.1 mm |
+| Far Plains | 800 | 250,000 | 0 % (2 % damaged) | 0 % | none | 3.1 kPa | 0 | 2.2 | |
+| Far Reach | 2,500 | 5,000,000 | 0 % | 0 % | none | 0.85 kPa | 0 | 1.3 | |
 
-Buried structures make the difference near the crater: at Ridge Mine (12.5 km) every surface structure is gone but half of
-the 270 m deep mine survives; at Harbour (40 km) 18 % of the shelters 20 m down are lost against 100 % of the surface
+Buried structures make the difference near the crater: at Ridge Mine (12.5 km) every surface structure is gone but 90 % of
+the 270 m deep mine survives; at Harbour (40 km) 2 % of the shelters 20 m down are lost against 100 % of the surface
 buildings. The heat outdoors kills to about 170 km.
 
 ### Radii for the reference asteroid (Collins et al. 2005 formulas)
@@ -474,7 +492,9 @@ equations (tolerance 1 %):
 | heat at 100 km | 9.5 MJ/m² |
 | clothing ignites / plywood flames | 122 / 145 km |
 | third- / second-degree burns | 174 / 209 km |
-| Mercalli IX / VII | 71 / 331 km |
+| Mercalli IX / VII (Table 2) | 21 / 123 km |
+| effective magnitude (Mercalli) at 30 / 100 / 300 km | 7.04 (8.6) / 6.11 (7.1) / 5.15 (5.8) |
+| effective magnitude (Mercalli) at 700 / 1,000 / 3,000 km | 2.95 (2.4) / 2.69 (1.9) / 1.90 (1.2) |
 | transient / final crater on rock (no water) | 10.4 / 14.2 km across |
 | ejecta 1 m / 10 cm thick (Collins law, rock target) | 47 / 102 km |
 
@@ -482,16 +502,17 @@ Airblast, heat and shaking depend only on the energy, so they are the same at 45
 the sea floor under 4 km of water; Collins' water-layer formula would slow a 1 km body to 1.5 % of its speed (vertical) or 0.3 % (45°)
 before it reaches a 4 km deep floor, which is not what the 3D simulation shows, so the simulated crater is used whenever there is one.
 
-**Checked against the paper?** The formulas are written from the published equations of Collins et al. (2005) as the author
-knows them; the paper could not be opened while this was written. The forms and coefficients of the fireball, thermal
-exposure, horizon, airblast, wind, seismic magnitude, effective magnitude below 700 km, crater scaling and ejecta law are
-standard and believed right. Two items are less certain and should be compared with the paper:
-
-- the far-field seismic constant (beyond 700 km). The author recalls 6.399, which would make the effective magnitude drop by
-  about 3 at 700 km; the code uses the value that makes the curve continuous there (3.20). Only colonies beyond 700 km see
-  it, and they are at Mercalli V or less either way.
-- the rows of the magnitude/Mercalli table and the 1 Mt thermal thresholds (taken as the usual Glasstone & Dolan values:
-  first-, second- and third-degree burns at 1.3e5, 2.5e5 and 4.2e5 J/m², plywood 6.7e5, clothing 1.0e6).
+**Checked against the paper.** The formulas were checked against the text of Collins et al. (2005): fireball radius
+(eq. 32), time of maximum radiation (33), thermal exposure (34), the fireball share above the horizon (36–37), the E^⅙
+scaling of the ignition thresholds and the Table 1 values (39: first-, second- and third-degree burns at 0.13, 0.25 and
+0.42 MJ/m², plywood 0.67, clothing 1.0 for 1 Mt), seismic magnitude (40), effective magnitude (41a–c), the seismic arrival
+speed (42), the ejecta law (43–47), the airblast and wind (54, 57, 59), the crater scaling (1.161, 1.25, 1.17 D_tc^1.13 /
+D_c^0.13), Table 2 (magnitude to Mercalli) and Table 4 (airblast damage). An earlier version of this code used a far-field
+constant chosen for continuity at 700 km and a magnitude/Mercalli table one row off from magnitude 4 up; both now follow
+the paper (Mercalli VII / IX radii of the reference impact were 331 / 71 km, now 123 / 21 km). This project's own choices,
+not from the paper: the damage levels of the structure classes (the airblast levels compared with Table 4 above), the
+fragility curves and spreads, the lethalities, the burial factor, the thermal shielding depth, the fire loss, the "damaged"
+levels, the rim zone and the colony sampling.
 
 ### Cost and determinism
 
