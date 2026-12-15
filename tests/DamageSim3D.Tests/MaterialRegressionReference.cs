@@ -27,8 +27,8 @@ internal static class MaterialRegressionReference
 
     public static string Run(Func<ShipSpec, ShipModel>? build = null, Func<IReadOnlyList<TargetPlate>, ShipModel>? stack = null)
     {
-        build ??= ShipLayout3DBuilder.Build;
-        stack ??= s => PlateTargets.Stack(s);
+        build ??= TestTargets.Build;
+        stack ??= s => TestTargets.Stack(s);
         var all = new List<byte>();
         var weapons = new List<ProjectileSpec>(WeaponPresets.All)
         {

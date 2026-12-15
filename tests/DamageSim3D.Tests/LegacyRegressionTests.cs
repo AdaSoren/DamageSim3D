@@ -30,7 +30,7 @@ public class LegacyRegressionTests(ITestOutputHelper output)
         var rng = new DetRng(4242);
         foreach (var spec in ShipPresets.All)
         {
-            var ship = ShipLayout3DBuilder.Build(spec);
+            var ship = TestTargets.Build(spec);
             var state = new ShipDamageState(ship);
             var solver = new BallisticSolver3D();
             for (int i = 0; i < 120; i++)

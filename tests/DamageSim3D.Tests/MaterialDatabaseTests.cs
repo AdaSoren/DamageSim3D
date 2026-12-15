@@ -52,57 +52,57 @@ internal static class ExternalBuilderExample
 
 public class MaterialDatabaseTests(ITestOutputHelper output)
 {
-    private static MaterialDatabase Mod(string json, string name = "mod.json") => MaterialDatabase.Default.Overlay(MaterialDatabase.Parse(json, name));
+    private static MaterialDatabase Mod(string json, string name = "mod.json") => SampleMaterials.Db.Overlay(MaterialDatabase.Parse(json, name));
 
     [Fact]
-    public void DefaultFile_ReproducesTheBuiltInPresetsExactly()
+    public void SampleFile_ReproducesTheOldBuiltInTablesExactly()
     {
-        var db = MaterialDatabase.Default;
+        var db = SampleMaterials.Db;
         Assert.Equal(new[] { "aluminium", "composite", "rha", "stainless-steel", "structural-steel", "titanium", "tungsten" }, db.Entries.Select(e => e.Id));
         Assert.Empty(db.Warnings);
-        foreach (var preset in MaterialSpec.Presets)
+        Assert.Equal(("structural-steel", "steel"), (db.DefaultBulkheadKey, db.DefaultProjectileKey));
+        foreach (var m in MaterialRegressionReference.AllMaterials)
         {
-            var p = preset.BuiltInPreset!.Value;
-            // The preset instance resolves to itself, and so does the key alone (built from the entry's profile).
-            Assert.Same(preset, db.Resolve(preset));
-            Assert.Same(preset, db.Resolve(preset.Key));
-            // A value-equal copy goes through the entry: every solver number equals the fixed table.
-            var copy = db.Resolve(preset with { });
-            Assert.NotNull(copy.Resolution);
-            Assert.Equal(MaterialDerivation.OfPreset(p), copy.Derived with { IsBuiltIn = true });
-            Assert.Equal(MaterialSource.File, copy.Resolution!.SourceFor(MaterialRole.Armour));
-            Assert.Equal(MaterialSource.File, copy.Resolution.SourceFor(MaterialRole.Structure));
+            // By key alone (built from the entry's profile) and from the raw profile: every number equals the old built-in
+            // table (LegacyFingerprints holds hashes taken from main 23d2fcf's tables).
+            var byKey = db.Resolve(LegacyMaterialKeys.KeyOf(m));
+            var byProfile = db.Resolve(SampleMaterials.Profile(m));
+            Assert.Equal(m, LegacyFingerprints.ArmourOf(byKey));
+            Assert.Equal(m, LegacyFingerprints.ArmourOf(byProfile));
+            Assert.Equal(byKey.Derived, byProfile.Derived);
+            Assert.Equal(MaterialSource.File, byProfile.Resolution!.SourceFor(MaterialRole.Armour));
+            Assert.Equal(MaterialSource.File, byProfile.Resolution.SourceFor(MaterialRole.Structure));
+            // The raw profile alone is derived: not the old table.
+            Assert.Null(LegacyFingerprints.ArmourOf(SampleMaterials.Profile(m)));
         }
         // The built-in rounds: every number the solver uses equals the fixed rows.
         foreach (var m in new[] { ProjectileMaterial.Steel, ProjectileMaterial.Tungsten, ProjectileMaterial.Aluminium })
         {
-            var want = ProjectileMaterialData.Of(m);
+            var want = SampleMaterials.OldRow(m);
             var got = db.Resolve(ProjectileMaterialData.DefaultKey(m), MaterialRole.Projectile).Projectile;
             Assert.Equal((want.DensityKgM3, want.DeMarreK, want.ShatterVelocityMs, want.Normalises, want.HasFastRicochetWindow),
                 (got.DensityKgM3, got.DeMarreK, got.ShatterVelocityMs, got.Normalises, got.HasFastRicochetWindow));
             if (want.HasFastRicochetWindow) Assert.Equal((want.FastRicochetMinDeg, want.FastRicochetMaxDeg), (got.FastRicochetMinDeg, got.FastRicochetMaxDeg));
             Assert.Equal((want.Shock.DensityKgM3, want.Shock.HugoniotC0KmS, want.Shock.HugoniotS, want.Shock.MeltOnsetGPa, want.Shock.MeltCompleteGPa),
                 (got.Shock.DensityKgM3, got.Shock.HugoniotC0KmS, got.Shock.HugoniotS, got.Shock.MeltOnsetGPa, got.Shock.MeltCompleteGPa));
+            Assert.Equal(m, LegacyFingerprints.RoundOf(got));
         }
-        // The copy beside the binaries is the embedded file.
-        string disk = Path.Combine(AppContext.BaseDirectory, "Data", MaterialDatabase.DefaultFileName);
-        Assert.True(File.Exists(disk), disk);
-        Assert.Equal(db.ContentHash(), MaterialDatabase.Load(disk).ContentHash());
+        Assert.True(File.Exists(SampleMaterials.Path), SampleMaterials.Path);
     }
 
     [Fact]
     public void DefaultDatabase_PresetShipsAreByteIdenticalToTheReferenceRun()
     {
-        string h = MaterialRegressionReference.Run(build: s => ShipLayout3DBuilder.Build(s, MaterialDatabase.Default));
+        string h = MaterialRegressionReference.Run(build: s => TestTargets.Build(s, SampleMaterials.Db));
         Assert.Equal(MaterialRegressionReference.GoldenSha256, h);
         foreach (var spec in ShipPresets.All)
-            Assert.DoesNotContain(ShipLayout3DBuilder.Build(spec, MaterialDatabase.Default).Plates, p => p.CustomMaterial != null);
+            Assert.All(TestTargets.Build(spec, SampleMaterials.Db).Plates, p => Assert.True(p.LegacyFingerprint && p.CustomMaterial != null));
     }
 
     [Fact]
     public void LookupOrder_ExactAliasPrefixesAndDominantPart()
     {
-        var db = MaterialDatabase.Default;
+        var db = SampleMaterials.Db;
         (string? Id, MaterialMatch How) F(string k) { var e = db.Find(k, out var m); return (e?.Id, m); }
         Assert.Equal(("rha", MaterialMatch.Id), F("rha"));
         Assert.Equal(("rha", MaterialMatch.Id), F("RHA"));
@@ -125,7 +125,7 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
     {
         var steel = TestMaterials.Steel; // Pulsar's stainless armour profile, key "armor:stainless-steel"
         Assert.Equal(0.858f, steel.Derived.RhaFactor, 2);                       // derived (no database)
-        var r = MaterialDatabase.Default.Resolve(steel);
+        var r = SampleMaterials.Db.Resolve(steel);
         Assert.Equal(0.90f, r.Derived.RhaFactor);                                // the entry wins
         Assert.Equal(4.58f, r.Derived.Hypervelocity.HugoniotC0KmS);
         Assert.Equal(7900f, r.Derived.DensityKgM3);                              // the profile is the authority for density
@@ -156,7 +156,7 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
     {
         var log = new List<MaterialLogMessage>();
         var x = ShipPresets.Xerxes();
-        var ship = ShipLayout3DBuilder.Build(x with { Armour = ArmourSpec.FromBelt(TestMaterials.Plastic, 45f) }, MaterialDatabase.Default.WithLog(log.Add));
+        var ship = TestTargets.Build(x with { Armour = ArmourSpec.FromBelt(TestMaterials.Plastic, 45f) }, SampleMaterials.Db.WithLog(log.Add));
         var fb = Assert.Single(ship.MaterialReport.Fallbacks);
         output.WriteLine(fb.ToString());
         Assert.Equal(("armor:plastic", MaterialSource.Derived, MaterialRole.Armour), (fb.Key, fb.Source, fb.Role));
@@ -169,18 +169,18 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
     [Fact]
     public void ModOverridingSteelResistance_ChangesAShotResult()
     {
-        var p = WeaponPresets.AutocannonAp;
+        var p = SampleMaterials.Resolve(WeaponPresets.AutocannonAp);
         float mm = p.PenetrationAt(p.VelocityMs); // mild steel (0.70) is worth 0.7 of that: perforated; at 1.6 it stops the round
         var mild = TestMaterials.MildSteel; // key "steel"
         bool Perforates(MaterialDatabase db) =>
-            Hv.Perforated(TestMaterials.Shoot(PlateTargets.Stack(new[] { TargetPlate.Of(db.Resolve(mild), mm, 0f) }), p), 0);
-        Assert.True(Perforates(MaterialDatabase.Default));
+            Hv.Perforated(TestMaterials.Shoot(PlateTargets.Stack(new[] { TargetPlate.Of(mild, mm, 0f) }, db), p), 0);
+        Assert.True(Perforates(SampleMaterials.Db));
         var mod = Mod("""{"schema":1,"materials":[{"id":"structural-steel","armour":{"rhaFactor":1.6}}]}""");
         Assert.Equal(1.6f, mod.Resolve(mild).Derived.RhaFactor);
         Assert.False(Perforates(mod));
         // The same mod reaches enum-built ships too: their structural-steel bulkheads become the modded material.
         var x = ShipPresets.Xerxes();
-        var modded = ShipLayout3DBuilder.Build(x, mod);
+        var modded = TestTargets.Build(x, mod);
         Assert.All(modded.Plates.Where(q => q.Kind == PlateKind.Bulkhead), q => Assert.Equal(1.6f, q.Props.RhaFactor));
         Assert.NotEqual(DamageSnapshot.ModelFingerprint(TestUtil.Ship("xerxes")), DamageSnapshot.ModelFingerprint(modded));
     }
@@ -196,12 +196,12 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
                 "armour": { "rhaFactor": 5 } } ] }
             """);
         var x = ShipPresets.Xerxes();
-        var ship = ShipLayout3DBuilder.Build(x with { Armour = ArmourSpec.Uniform(ZoneArmour.Of("unobtainium", 30f)) }, db);
+        var ship = TestTargets.Build(x with { Armour = ArmourSpec.Uniform(ZoneArmour.Of("unobtainium", 30f)) }, db);
         Assert.All(ship.Plates.Where(q => q.Kind == PlateKind.Hull), q => Assert.Equal(5f, q.Props.RhaFactor));
         Assert.All(ship.Plates.Where(q => q.Kind == PlateKind.Hull), q => Assert.Equal(5000f, q.Props.DensityKgM3));
         // Without the mod the key is unknown.
         var e = Assert.Throws<MaterialKeyNotFoundException>(() =>
-            ShipLayout3DBuilder.Build(x with { Armour = ArmourSpec.Uniform(ZoneArmour.Of("unobtainium", 30f)) }, MaterialDatabase.Default));
+            TestTargets.Build(x with { Armour = ArmourSpec.Uniform(ZoneArmour.Of("unobtainium", 30f)) }, SampleMaterials.Db));
         output.WriteLine(e.Message);
     }
 
@@ -218,7 +218,7 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
             File.WriteAllText(Path.Combine(dir, "notes.txt"), "not a materials file");
             var mods = MaterialDatabase.LoadDirectory(dir);
             Assert.Equal(new[] { "10-a.json", "20-b.json" }, mods.Files.Select(Path.GetFileName));
-            var db = MaterialDatabase.LoadWithMods(dir);
+            var db = MaterialDatabase.LoadWithMods(SampleMaterials.Path, dir);
             var steel = db.Find("steel", out _)!;
             Assert.Equal(1.3, steel.Number("armour.rhaFactor"));      // later file wins
             Assert.Equal(0.2, steel.Number("armour.brittleness"));    // field the later file does not set is kept
@@ -227,7 +227,7 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
             Assert.NotNull(db.Find("newite", out _));
             // A null field in a later file removes it again (back to the derivation).
             File.WriteAllText(Path.Combine(dir, "30-c.json"), """{"schema":1,"materials":[{"id":"structural-steel","armour":{"brittleness":null}}]}""");
-            Assert.False(MaterialDatabase.LoadWithMods(dir).Find("steel", out _)!.Has("armour.brittleness"));
+            Assert.False(MaterialDatabase.LoadWithMods(SampleMaterials.Path, dir).Find("steel", out _)!.Has("armour.brittleness"));
             Assert.Same(MaterialDatabase.Empty, MaterialDatabase.LoadDirectory(Path.Combine(dir, "missing")));
         }
         finally { Directory.Delete(dir, true); }
@@ -270,8 +270,8 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
         try
         {
             CultureInfo.CurrentCulture = new CultureInfo("de-DE");
-            var db = MaterialDatabase.Parse(MaterialDatabase.DefaultFileText());
-            Assert.Equal(MaterialDatabase.Default.ContentHash(), db.ContentHash());
+            var db = MaterialDatabase.Parse(File.ReadAllText(SampleMaterials.Path));
+            Assert.Equal(SampleMaterials.Db.ContentHash(), db.ContentHash());
             Assert.Equal(16.3, db.Find("stainless-steel", out _)!.Number("profile.thermalConductivityWmK"));
         }
         finally { CultureInfo.CurrentCulture = before; }
@@ -280,7 +280,7 @@ public class MaterialDatabaseTests(ITestOutputHelper output)
     /// <summary>The default file with the entry order reversed, every object's fields reversed, source notes changed, one unrelated entry added, other whitespace.</summary>
     internal static string ReformattedDefault(Action<JsonArray>? edit = null)
     {
-        var root = JsonNode.Parse(MaterialDatabase.DefaultFileText())!.AsObject();
+        var root = JsonNode.Parse(File.ReadAllText(SampleMaterials.Path))!.AsObject();
         static JsonNode Rev(JsonNode n) => n is JsonObject o ? new JsonObject(o.Reverse().Select(kv => KeyValuePair.Create(kv.Key, kv.Value is null ? null : Rev(kv.Value.DeepClone())))) : n.DeepClone();
         var arr = new JsonArray();
         foreach (var e in root["materials"]!.AsArray().Reverse())
@@ -302,7 +302,7 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
     public void ShipFromCallerMaterialsOnly_WorksEndToEnd()
     {
         var log = new List<string>();
-        var db = MaterialDatabase.Default.WithLog(m => log.Add(m.ToString()));
+        var db = SampleMaterials.Db.WithLog(m => log.Add(m.ToString()));
         var spec = ExternalBuilderExample.Spec();
         var session = DamageSession.Create(spec, db, adaptive: true, config: null, gameTimeS: 0);
         var ship = session.Ship;
@@ -344,7 +344,7 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
         // Snapshot round trip on a separately built ship; the table's insertion order does not matter.
         var data = session.SaveSnapshot();
         var reversed = new Dictionary<string, MaterialSpec>(ExternalBuilderExample.Table().Reverse(), StringComparer.Ordinal);
-        var again = ShipLayout3DBuilder.Build(ExternalBuilderExample.Spec(reversed), MaterialDatabase.Default);
+        var again = TestTargets.Build(ExternalBuilderExample.Spec(reversed), SampleMaterials.Db);
         Assert.Equal(DamageSnapshot.ModelFingerprint(ship), DamageSnapshot.ModelFingerprint(again));
         Assert.True(DamageSession.TryLoadSnapshot(again, data, null, out var loaded, out string err), err);
         Assert.Equal(data, loaded!.SaveSnapshot());
@@ -353,11 +353,11 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
 
         // The material table is in the fingerprint: an extra (even unused) material or a changed one is refused.
         var t2 = ExternalBuilderExample.Table();
-        t2["spare"] = MaterialSpec.Aluminium;
-        Assert.False(DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(ExternalBuilderExample.Spec(t2), MaterialDatabase.Default), data, null, out _, out _));
+        t2["spare"] = SampleMaterials.Aluminium;
+        Assert.False(DamageSession.TryLoadSnapshot(TestTargets.Build(ExternalBuilderExample.Spec(t2), SampleMaterials.Db), data, null, out _, out _));
         var t3 = ExternalBuilderExample.Table();
         t3["plastic"] = t3["plastic"] with { MeltingPointK = 450 };
-        Assert.False(DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(ExternalBuilderExample.Spec(t3), MaterialDatabase.Default), data, null, out _, out _));
+        Assert.False(DamageSession.TryLoadSnapshot(TestTargets.Build(ExternalBuilderExample.Spec(t3), SampleMaterials.Db), data, null, out _, out _));
     }
 
     [Fact]
@@ -365,20 +365,20 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
     {
         var spec = ExternalBuilderExample.Spec();
         var bad = spec with { Armour = spec.Armour with { Dorsal = ZoneArmour.Of("armor:unobtainium", 20f) } };
-        var e = Assert.Throws<MaterialKeyNotFoundException>(() => ShipLayout3DBuilder.Build(bad, MaterialDatabase.Default));
+        var e = Assert.Throws<MaterialKeyNotFoundException>(() => TestTargets.Build(bad, SampleMaterials.Db));
         output.WriteLine(e.Message);
         Assert.Equal(("armor:unobtainium", "zone Dorsal"), (e.Key, e.Where));
         Assert.Contains("armor:stainless-steel", e.Message); // lists the table's keys
         var badModule = spec with { Components = spec.Components.Select((c, i) => i == 0 ? c with { ContentsKey = "nothing" } : c).ToList() };
-        Assert.Equal("module sensor-1 contents", Assert.Throws<MaterialKeyNotFoundException>(() => ShipLayout3DBuilder.Build(badModule, MaterialDatabase.Default)).Where);
+        Assert.Equal("module sensor-1 contents", Assert.Throws<MaterialKeyNotFoundException>(() => TestTargets.Build(badModule, SampleMaterials.Db)).Where);
         Assert.Throws<MaterialKeyNotFoundException>(() => spec.GetMaterial("nothing"));
         Assert.True(spec.TryGetMaterial("ceramic", out var cer) && cer.HardnessBrinell == 1400);
         // A projectile named by key that nothing knows.
-        var s = DamageSession.Create(spec);
+        var s = DamageSession.Create(spec, SampleMaterials.Db);
         var p = WeaponPresets.AutocannonAp with { MaterialKey = "mithril" };
         Assert.Equal("projectile " + p.Name, Assert.Throws<MaterialKeyNotFoundException>(() => s.Fire(new ShotRequest(p, 90f, 0f, Vector3.Zero, 1))).Where);
-        // A model with no resolver (plate stack) refuses an unresolved key instead of guessing.
-        Assert.Throws<InvalidOperationException>(() => TestMaterials.Shoot(PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 50f, 0f) }), p));
+        // A plate stack resolves through its database too: an unknown key throws there as well.
+        Assert.Throws<MaterialKeyNotFoundException>(() => TestMaterials.Shoot(TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 50f, 0f) }), p));
     }
 
     [Fact]
@@ -389,13 +389,13 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
         {
             Armour = x.Armour with
             {
-                Broadside = ZoneArmour.Layered(new ArmourLayer(MaterialSpec.Aluminium, 3f), ArmourLayer.Ref("ceramic", 20f, 0.2f), new ArmourLayer(TestMaterials.Steel, 40f)),
+                Broadside = ZoneArmour.Layered(new ArmourLayer(SampleMaterials.Aluminium, 3f), ArmourLayer.Ref("ceramic", 20f, 0.2f), new ArmourLayer(TestMaterials.Steel, 40f)),
                 Dorsal = ZoneArmour.Of(TestMaterials.Plastic, 30f),
             },
             Components = x.Components.Select((c, i) => i % 3 == 0 ? c with { MaterialKey = "steel" } : i % 3 == 1 ? c with { Material = TestMaterials.Aluminium } : c).ToList(),
             Materials = new Dictionary<string, MaterialSpec> { ["ceramic"] = TestMaterials.Ceramic, ["steel"] = TestMaterials.MildSteel },
         };
-        var ship = ShipLayout3DBuilder.Build(mixed, MaterialDatabase.Default);
+        var ship = TestTargets.Build(mixed, SampleMaterials.Db);
         var plain = TestUtil.Ship("xerxes");
         // Enum zones are the plain preset plates (same as a preset-only ship); the others carry their materials.
         foreach (var z in new[] { ArmourZone.Bow, ArmourZone.Ventral, ArmourZone.Stern })
@@ -409,7 +409,7 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
         Assert.Equal("steel", ship.Modules.First(m => m.Id == x.Components[0].Id).Spec.Material!.Key);
         // Shots work, and the same ship built twice is deterministic.
         var r1 = new BallisticSolver3D().Fire(ship, new ShipDamageState(ship), new ShotRequest(WeaponPresets.RailgunAp, 90f, 5f, Vector3.Zero, 4));
-        var again = ShipLayout3DBuilder.Build(mixed, MaterialDatabase.Default);
+        var again = TestTargets.Build(mixed, SampleMaterials.Db);
         var r2 = new BallisticSolver3D().Fire(again, new ShipDamageState(again), new ShotRequest(WeaponPresets.RailgunAp, 90f, 5f, Vector3.Zero, 4));
         Assert.NotEqual(ShotVerdict.Miss, r1.Verdict);
         Assert.Equal(r1.ToDeterministicBytes(), r2.ToDeterministicBytes());
@@ -420,14 +420,14 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
     public void SnapshotFingerprint_RefusesChangedUsedEntries_IgnoresIrrelevantFileEdits()
     {
         var spec = ExternalBuilderExample.Spec();
-        var s = DamageSession.Create(spec, MaterialDatabase.Default, true, null, 0);
+        var s = DamageSession.Create(spec, SampleMaterials.Db, true, null, 0);
         s.Fire(GasFireBenchmark.FuelTankShot(s.Ship, WeaponPresets.Aphe, 7), 0);
         var data = s.SaveSnapshot();
 
         // Whitespace, entry and field order, source notes, an entry for a material the ship does not use: loads.
         var reformatted = MaterialDatabase.Parse(MaterialDatabaseTests.ReformattedDefault(), "reformatted.json");
-        Assert.Equal(MaterialDatabase.Default.Entries.Select(e => e.ContentHash()), reformatted.Entries.Where(e => e.Id != "unrelated-x").Select(e => e.ContentHash()));
-        var ship2 = ShipLayout3DBuilder.Build(spec, reformatted);
+        Assert.Equal(SampleMaterials.Db.Entries.Select(e => e.ContentHash()), reformatted.Entries.Where(e => e.Id != "unrelated-x").Select(e => e.ContentHash()));
+        var ship2 = TestTargets.Build(spec, reformatted);
         Assert.True(DamageSession.TryLoadSnapshot(ship2, data, null, out _, out string err), err);
         // A changed entry the ship uses (structural steel: the bulkheads and module structures): refused.
         var changed = MaterialDatabase.Parse(MaterialDatabaseTests.ReformattedDefault(arr =>
@@ -435,19 +435,19 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
             var e = arr.First(n => (string?)n!["id"] == "structural-steel")!;
             e["shock"]!["meltOnsetGPa"] = 210;
         }), "changed.json");
-        Assert.False(DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(spec, changed), data, null, out _, out string why));
+        Assert.False(DamageSession.TryLoadSnapshot(TestTargets.Build(spec, changed), data, null, out _, out string why));
         Assert.Contains("different ship model", why);
         // A changed entry the ship does not use (titanium): loads.
-        var other = MaterialDatabase.Default.Overlay(MaterialDatabase.Parse("""{"schema":1,"materials":[{"id":"titanium","armour":{"rhaFactor":0.8}}]}"""));
-        Assert.True(DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(spec, other), data, null, out _, out err), err);
+        var other = SampleMaterials.Db.Overlay(MaterialDatabase.Parse("""{"schema":1,"materials":[{"id":"titanium","armour":{"rhaFactor":0.8}}]}"""));
+        Assert.True(DamageSession.TryLoadSnapshot(TestTargets.Build(spec, other), data, null, out _, out err), err);
         // Fallback-derived numbers count too: the same table with no database (everything derived) is a different model.
-        Assert.False(DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(spec), data, null, out _, out _));
+        Assert.False(DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(spec, MaterialDatabase.Empty), data, null, out _, out _));
     }
 
     [Fact]
     public void FuelEntry_SetsTheShipsFuelAndBurnRate()
     {
-        var db = MaterialDatabase.Default.Overlay(MaterialDatabase.Parse("""
+        var db = SampleMaterials.Db.Overlay(MaterialDatabase.Parse("""
             {"schema":1,"materials":[{"id":"rp-1","fire":{"heatOfCombustionJKg":46e6,"ignitionTemperatureK":520,"burnRateScale":2}}]}
             """));
         var s = DamageSession.Create(ExternalBuilderExample.Spec(), db);
@@ -468,14 +468,14 @@ public class ExternalBuilderShipTests(ITestOutputHelper output)
 public class ProjectileMaterialTests(ITestOutputHelper output)
 {
     private static ProjectileSpec ByKey(ProjectileSpec p) =>
-        MaterialDatabase.Default.Resolve(p with { MaterialKey = ProjectileMaterialData.DefaultKey(p.Material) });
+        SampleMaterials.Db.Resolve(p with { MaterialKey = ProjectileMaterialData.DefaultKey(p.Material ?? ProjectileMaterial.Steel) });
 
     [Fact]
     public void EnumProjectile_AndTheDefaultDatabaseProjectile_GiveIdenticalResults()
     {
         var ship = TestUtil.Ship("xerxes");
-        var whipple = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Aluminium, 1.6f, 0f), new TargetPlate(ArmourMaterial.Aluminium, 3.2f, 0.1f) });
-        var triple = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 6f, 0f), new TargetPlate(ArmourMaterial.Rha, 20f, 0.3f), new TargetPlate(ArmourMaterial.Rha, 40f, 0.8f) });
+        var whipple = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Aluminium, 1.6f, 0f), new TargetPlate(ArmourMaterial.Aluminium, 3.2f, 0.1f) });
+        var triple = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 6f, 0f), new TargetPlate(ArmourMaterial.Rha, 20f, 0.3f), new TargetPlate(ArmourMaterial.Rha, 40f, 0.8f) });
         var rounds = new[]
         {
             WeaponPresets.AutocannonAp, WeaponPresets.RailgunAp, WeaponPresets.RailgunAp with { VelocityMs = 3000f }, WeaponPresets.Aphe,
@@ -491,7 +491,9 @@ public class ProjectileMaterialTests(ITestOutputHelper output)
                 var a = new BallisticSolver3D { RecordBreaches = true }.Fire(target, new ShipDamageState(target), new ShotRequest(p, az, el, Vector3.Zero, 11));
                 var b = new BallisticSolver3D { RecordBreaches = true }.Fire(target, new ShipDamageState(target), new ShotRequest(q, az, el, Vector3.Zero, 11));
                 Assert.Equal(a.ToDeterministicBytes(), b.ToDeterministicBytes(includeProjectileMaterial: false));
-                Assert.NotEqual(a.ToDeterministicBytes(), b.ToDeterministicBytes()); // the logged shot says which material
+                // Both rounds have exactly the old built-in numbers, so both log projectile material hash 0 (LegacyFingerprints).
+                Assert.Equal(a.ToDeterministicBytes(), b.ToDeterministicBytes());
+                Assert.Equal(0UL, a.ProjectileMaterialHash);
                 Assert.Equal(a.Breaches, b.Breaches);
                 n++;
             }
@@ -503,7 +505,7 @@ public class ProjectileMaterialTests(ITestOutputHelper output)
     {
         float r = calibreMm / 2000f;
         float mass = (float)(MaterialDerivation.Sanitize(m).DensityKgM3 * Math.PI * r * r * (calibreMm * lengthCal / 1000f));
-        return MaterialDatabase.Default.Resolve(new ProjectileSpec($"{m.Key} round", WarheadType.AP, calibreMm, mass, v, lengthCal) { CustomMaterial = m });
+        return SampleMaterials.Db.Resolve(new ProjectileSpec($"{m.Key} round", WarheadType.AP, calibreMm, mass, v, lengthCal) { CustomMaterial = m });
     }
 
     [Fact]
@@ -512,8 +514,8 @@ public class ProjectileMaterialTests(ITestOutputHelper output)
         var wAlloy = new MaterialSpec("w-alloy", 17600, 134, 75, 3695, 1100e6, 1200e6, 380);
         var hardSteel = TestMaterials.ArmourSteel with { Key = "hard-steel" };
         var plastic = TestMaterials.Plastic with { Key = "pom" };
-        var limits = new[] { wAlloy, hardSteel, plastic }.Select(m => (m.Key, Mm: TestMaterials.LimitThicknessMm(MaterialSpec.Rha, Round(m)))).ToList();
-        foreach (var (k, mm) in limits) output.WriteLine($"{k}: stopped by {mm:F1} mm RHA; K {Round(MaterialDatabase.Default.Resolve(k == "w-alloy" ? wAlloy : k == "pom" ? plastic : hardSteel)).DeMarreK:F0}");
+        var limits = new[] { wAlloy, hardSteel, plastic }.Select(m => (m.Key, Mm: TestMaterials.LimitThicknessMm(SampleMaterials.Rha, Round(m)))).ToList();
+        foreach (var (k, mm) in limits) output.WriteLine($"{k}: stopped by {mm:F1} mm RHA; K {Round(SampleMaterials.Db.Resolve(k == "w-alloy" ? wAlloy : k == "pom" ? plastic : hardSteel)).DeMarreK:F0}");
         Assert.True(limits[0].Mm > limits[1].Mm * 1.3f);
         Assert.True(limits[1].Mm > limits[2].Mm * 1.5f);
         // These have no entry: derived and logged as projectile fallbacks.
@@ -536,7 +538,7 @@ public class ProjectileMaterialTests(ITestOutputHelper output)
         output.WriteLine($"ceramic shot: shatter speed {vs:F0} m/s, K {ceramic.DeMarreK:F0}");
         Assert.InRange(vs, 500f, 800f);
         Assert.True(vs < Round(TestMaterials.ArmourSteel with { Key = "hard-steel" }).ShatterVelocityMs);
-        var plate = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 300f, 0f) });
+        var plate = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 300f, 0f) });
         ShotVerdict At(float v) => TestMaterials.Shoot(plate, Round(alumina, v)).Verdict;
         Assert.Equal(ShotVerdict.NonPenetration, At(vs * 0.9f));
         Assert.Equal(ShotVerdict.Shattered, At(vs * 1.1f));
@@ -547,19 +549,19 @@ public class ProjectileMaterialTests(ITestOutputHelper output)
     [Fact]
     public void ProjectileHugoniotAndMelt_MoveTheHypervelocityResult()
     {
-        var db = MaterialDatabase.Default.Overlay(MaterialDatabase.Parse("""
+        var db = SampleMaterials.Db.Overlay(MaterialDatabase.Parse("""
             {"schema":1,"materials":[
               {"id":"proj-a","shock":{"c0KmS":5.35,"s":1.34,"meltOnsetGPa":65,"meltCompleteGPa":90}},
               {"id":"proj-b","shock":{"c0KmS":5.35,"s":1.34,"meltOnsetGPa":130,"meltCompleteGPa":180}},
               {"id":"proj-c","shock":{"c0KmS":7.5,"s":1.34,"meltOnsetGPa":65,"meltCompleteGPa":90}}]}
             """));
-        var whipple = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Aluminium, 1.6f, 0f), new TargetPlate(ArmourMaterial.Aluminium, 3.2f, 0.1f) });
+        var whipple = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Aluminium, 1.6f, 0f), new TargetPlate(ArmourMaterial.Aluminium, 3.2f, 0.1f) });
         DebrisCloudRecord Cloud(MaterialSpec m)
         {
             var p = db.Resolve(Hv.AlSphere(3f, 7000f) with { CustomMaterial = m });
             return Hv.Shoot(whipple, p).DebrisClouds.First(c => c.Stage == 0);
         }
-        var al = MaterialSpec.Aluminium;
+        var al = SampleMaterials.Aluminium;
         var a = Cloud(al with { Key = "proj-a" });
         var b = Cloud(al with { Key = "proj-b" });
         var c = Cloud(al with { Key = "proj-c" });
@@ -575,16 +577,16 @@ public class ProjectileMaterialTests(ITestOutputHelper output)
     [Fact]
     public void ProjectileMaterial_IsPartOfTheShotFingerprint()
     {
-        var target = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 30f, 0f) });
+        var target = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 30f, 0f) });
         var p = WeaponPresets.RailgunAp with { MaterialKey = "tungsten" };
         byte[] Shot(MaterialDatabase db) => TestMaterials.Shoot(target, db.Resolve(p)).ToDeterministicBytes();
         var reformatted = MaterialDatabase.Parse(MaterialDatabaseTests.ReformattedDefault(), "reformatted.json");
-        Assert.Equal(Shot(MaterialDatabase.Default), Shot(reformatted));
-        Assert.Equal(MaterialDatabase.Default.Resolve(p).Fingerprint(), reformatted.Resolve(p).Fingerprint());
+        Assert.Equal(Shot(SampleMaterials.Db), Shot(reformatted));
+        Assert.Equal(SampleMaterials.Db.Resolve(p).Fingerprint(), reformatted.Resolve(p).Fingerprint());
         // A mod that changes the tungsten entry (even a number this shot's outcome does not depend on) changes the logged shot.
-        var mod = MaterialDatabase.Default.Overlay(MaterialDatabase.Parse("""{"schema":1,"materials":[{"id":"tungsten","projectile":{"shatterVelocityMs":2300}}]}"""));
-        Assert.NotEqual(Shot(MaterialDatabase.Default), Shot(mod));
-        Assert.NotEqual(MaterialDatabase.Default.Resolve(p).Fingerprint(), mod.Resolve(p).Fingerprint());
+        var mod = SampleMaterials.Db.Overlay(MaterialDatabase.Parse("""{"schema":1,"materials":[{"id":"tungsten","projectile":{"shatterVelocityMs":2300}}]}"""));
+        Assert.NotEqual(Shot(SampleMaterials.Db), Shot(mod));
+        Assert.NotEqual(SampleMaterials.Db.Resolve(p).Fingerprint(), mod.Resolve(p).Fingerprint());
         // Built-in rounds keep their bytes and fingerprint no material.
         Assert.Equal(0UL, TestMaterials.Shoot(target, WeaponPresets.RailgunAp).ProjectileMaterialHash);
     }

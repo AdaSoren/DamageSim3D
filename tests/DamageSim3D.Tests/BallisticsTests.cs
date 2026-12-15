@@ -19,7 +19,7 @@ public class ObliquityTests
     public void ComputeImpact_UsesObliquity_AndOvermatchRemovesSlope()
     {
         var plate = new Plate(0, Vector3.Zero, Vector3.UnitY, Vector3.UnitZ, Vector3.UnitX, PlateKind.Hull, ArmourZone.Broadside,
-            ArmourMaterial.Rha, 20f, "test");
+            ArmourMaterial.Rha, 20f, "test") { CustomMaterial = SampleMaterials.Db.Resolve("rha") };
         var dir = Vector3.Normalize(new Vector3(-MathF.Cos(MathF.PI / 3), -MathF.Sin(MathF.PI / 3), 0)); // 60° off normal
         var small = BallisticSolver3D.ComputeImpact(plate, dir, 12.7f);
         Assert.Equal(60f, small.AngleDeg, 2);

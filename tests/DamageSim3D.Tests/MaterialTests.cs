@@ -38,19 +38,19 @@ internal static class TestMaterials
     };
 
     /// <summary>120 mm-class tungsten long rod: 26 mm × 25 calibres (6.0 kg) at 1650 m/s.</summary>
-    public static readonly ProjectileSpec LongRod = new("120 mm-class W long rod", WarheadType.AP, 26f, 6.04f, 1650f, 25f, ProjectileMaterial.Tungsten);
+    public static readonly ProjectileSpec LongRod = SampleMaterials.Resolve(new("120 mm-class W long rod", WarheadType.AP, 26f, 6.04f, 1650f, 25f, ProjectileMaterial.Tungsten));
     /// <summary>120 mm full-bore steel AP, 20 kg at 1600 m/s.</summary>
-    public static readonly ProjectileSpec FullBoreAp = new("120 mm steel AP", WarheadType.AP, 120f, 20f, 1600f, 4.5f);
+    public static readonly ProjectileSpec FullBoreAp = SampleMaterials.Resolve(new("120 mm steel AP", WarheadType.AP, 120f, 20f, 1600f, 4.5f));
     /// <summary>The lighter round: 40 mm steel autocannon AP at 1200 m/s (the preset).</summary>
-    public static readonly ProjectileSpec Autocannon = WeaponPresets.AutocannonAp;
+    public static readonly ProjectileSpec Autocannon = SampleMaterials.Resolve(WeaponPresets.AutocannonAp);
     /// <summary>A slow 76 mm steel AP (900 m/s), below the shatter speed of a steel round on RHA.</summary>
-    public static readonly ProjectileSpec SlowAp = new("76 mm AP 900 m/s", WarheadType.AP, 76f, 6.8f, 900f, 4f);
+    public static readonly ProjectileSpec SlowAp = SampleMaterials.Resolve(new("76 mm AP 900 m/s", WarheadType.AP, 76f, 6.8f, 900f, 4f));
 
     public static HitReplay3D Shoot(ShipModel target, ProjectileSpec p, ShipDamageState? state = null, ulong seed = 1, float az = 0f) =>
         new BallisticSolver3D { RecordBreaches = true }.Fire(target, state ?? new ShipDamageState(target), new ShotRequest(p, az, 0f, Vector3.Zero, seed));
 
     public static bool Perforates(MaterialSpec m, float mm, ProjectileSpec p) =>
-        Hv.Perforated(Shoot(PlateTargets.Stack(new[] { TargetPlate.Of(m, mm, 0f) }), p), 0);
+        Hv.Perforated(Shoot(TestTargets.Stack(new[] { TargetPlate.Of(m, mm, 0f) }), p), 0);
 
     /// <summary>Thinnest plate (mm) that stops <paramref name="p"/> at normal incidence, by bisection through the solver.</summary>
     public static float LimitThicknessMm(MaterialSpec m, ProjectileSpec p)
@@ -70,35 +70,33 @@ public class MaterialSpecTests(ITestOutputHelper output)
     [Fact]
     public void DefaultPath_WithPresetSpecs_IsByteIdenticalToTheReferenceRun()
     {
-        static ZoneArmour Z(ZoneArmour z) => ZoneArmour.Of(MaterialSpec.FromPreset(z.Material), z.ThicknessMm);
+        static ZoneArmour Z(ZoneArmour z) => ZoneArmour.Of(SampleMaterials.Profile(z.Material), z.ThicknessMm);
         string h = MaterialRegressionReference.Run(
-            spec => ShipLayout3DBuilder.Build(spec with
+            spec => TestTargets.Build(spec with
             {
                 Armour = new ArmourSpec(Z(spec.Armour.Bow), Z(spec.Armour.Broadside), Z(spec.Armour.Dorsal), Z(spec.Armour.Ventral), Z(spec.Armour.Stern)),
-                BulkheadSpec = MaterialSpec.FromPreset(spec.BulkheadMaterial),
+                BulkheadSpec = SampleMaterials.Profile(spec.BulkheadMaterial ?? ArmourMaterial.StructuralSteel),
             }),
-            stack => PlateTargets.Stack(stack.Select(t => TargetPlate.Of(MaterialSpec.FromPreset(t.Material), t.ThicknessMm, t.DepthM)).ToList()));
+            stack => TestTargets.Stack(stack.Select(t => TargetPlate.Of(SampleMaterials.Profile(t.Material), t.ThicknessMm, t.DepthM)).ToList()));
         Assert.Equal(MaterialRegressionReference.GoldenSha256, h);
     }
 
     [Fact]
-    public void Presets_KeepTheirOriginalNumbers_AndCopiesGoThroughTheDerivation()
+    public void SampleEntries_GiveTheOriginalNumbers_AndRawProfilesGoThroughTheDerivation()
     {
+        float[] rha = { 1.00f, 0.90f, 0.33f, 0.65f, 1.25f, 0.70f }, rho = { 7850f, 8000f, 2700f, 4500f, 3200f, 7850f }; // the old Materials.Get table
         foreach (var m in MaterialRegressionReference.AllMaterials)
         {
-            var d = MaterialSpec.FromPreset(m).Derived;
-            Assert.True(d.IsBuiltIn);
-            Assert.Equal(Materials.Get(m).RhaFactor, d.RhaFactor);
-            Assert.Equal(Materials.Get(m).DensityKgM3, d.DensityKgM3);
-            Assert.Equal(HypervelocityMaterials.Of(m), d.Hypervelocity);
-            Assert.Equal(m, MaterialSpec.FromPreset(m).BuiltInPreset);
-            var copy = MaterialSpec.FromPreset(m) with { };
-            Assert.Null(copy.BuiltInPreset);
-            Assert.False(copy.Derived.IsBuiltIn);
-            Assert.Equal(MaterialSpec.FromPreset(m), copy); // value-equal, but derived
+            var d = SampleMaterials.Table(m); // through the sample file's entry
+            Assert.Equal(rha[(int)m], d.RhaFactor);
+            Assert.Equal(rho[(int)m], d.DensityKgM3);
+            Assert.Equal(m == ArmourMaterial.Composite ? MaterialClass.Ceramic : MaterialClass.Metal, d.Class); // from the entry's "armour.class"
+            var raw = SampleMaterials.Profile(m); // the same profile with no database: derived
+            Assert.Null(raw.Resolution);
+            Assert.NotEqual(d, raw.Derived);
         }
         // RHA is the calibration reference: its copy maps back to exactly 1.
-        Assert.Equal(1f, (MaterialSpec.Rha with { }).Derived.RhaFactor);
+        Assert.Equal(1f, (SampleMaterials.Rha with { }).Derived.RhaFactor);
     }
 
     [Fact]
@@ -109,15 +107,15 @@ public class MaterialSpecTests(ITestOutputHelper output)
         foreach (var (m, tol) in new[] { (ArmourMaterial.Rha, 1e-6), (ArmourMaterial.StainlessSteel, 0.06), (ArmourMaterial.StructuralSteel, 0.06),
                      (ArmourMaterial.Aluminium, 0.06), (ArmourMaterial.Titanium, 0.20) })
         {
-            float legacy = Materials.Get(m).RhaFactor, derived = (MaterialSpec.FromPreset(m) with { }).Derived.RhaFactor;
+            float legacy = SampleMaterials.Table(m).RhaFactor, derived = (SampleMaterials.Profile(m) with { }).Derived.RhaFactor;
             output.WriteLine($"{m,-16} legacy {legacy:F3} derived {derived:F3}");
             Assert.InRange(Math.Abs(derived / legacy - 1), 0, tol);
         }
         // Shock data: densities exact, Hugoniot C0 within 15 %, melt onset within 35 % for the metals.
         foreach (var m in new[] { ArmourMaterial.Rha, ArmourMaterial.Aluminium, ArmourMaterial.Titanium, ArmourMaterial.StainlessSteel })
         {
-            var a = HypervelocityMaterials.Of(m);
-            var b = (MaterialSpec.FromPreset(m) with { }).Derived.Hypervelocity;
+            var a = SampleMaterials.Table(m).Hypervelocity;
+            var b = (SampleMaterials.Profile(m) with { }).Derived.Hypervelocity;
             output.WriteLine($"{m,-16} C0 {a.HugoniotC0KmS:F2}/{b.HugoniotC0KmS:F2} melt {a.MeltOnsetGPa:F0}/{b.MeltOnsetGPa:F0}-{a.MeltCompleteGPa:F0}/{b.MeltCompleteGPa:F0} GPa");
             Assert.Equal(a.DensityKgM3, b.DensityKgM3);
             Assert.InRange(Math.Abs(b.HugoniotC0KmS / a.HugoniotC0KmS - 1), 0, 0.15);
@@ -129,11 +127,11 @@ public class MaterialSpecTests(ITestOutputHelper output)
     public void PerKg_AgainstKineticRounds_PlasticAndCarbonFibreAreWorseThanSteel_CeramicBest()
     {
         var rounds = new[] { TestMaterials.LongRod, TestMaterials.FullBoreAp, TestMaterials.Autocannon };
-        var rhaLimit = rounds.Select(r => TestMaterials.LimitThicknessMm(MaterialSpec.Rha, r) * 7850f / 1000f).ToArray();
+        var rhaLimit = rounds.Select(r => TestMaterials.LimitThicknessMm(SampleMaterials.Rha, r) * 7850f / 1000f).ToArray();
         output.WriteLine("Ballistic-limit areal density, kg/m² (and mass efficiency vs RHA = RHA kg/m² / material kg/m²):");
         output.WriteLine($"{"material",-24}{"RF",7}" + string.Concat(rounds.Select(r => $"{r.Name,30}")));
         var me = new Dictionary<string, float>();
-        foreach (var (name, spec) in TestMaterials.Six.Append(("ceramic, HB from UTS", TestMaterials.CeramicPulsarRule)).Append(("RHA (preset)", MaterialSpec.Rha)))
+        foreach (var (name, spec) in TestMaterials.Six.Append(("ceramic, HB from UTS", TestMaterials.CeramicPulsarRule)).Append(("RHA (preset)", SampleMaterials.Rha)))
         {
             string line = $"{name,-24}{spec.Derived.RhaFactor,7:F3}";
             float e = 0;
@@ -152,7 +150,7 @@ public class MaterialSpecTests(ITestOutputHelper output)
             string line = $"{name,-24}{1.25f,7:F3}";
             for (int i = 0; i < rounds.Length; i++)
             {
-                float ad = TestMaterials.LimitThicknessMm(MaterialSpec.Composite, rounds[i]) * rho / 1000f;
+                float ad = TestMaterials.LimitThicknessMm(SampleMaterials.Composite, rounds[i]) * rho / 1000f;
                 line += $"{ad,18:F0} (×{rhaLimit[i] / ad,5:F2})    ";
             }
             output.WriteLine(line);
@@ -178,7 +176,7 @@ public class MaterialSpecTests(ITestOutputHelper output)
         foreach (var (spec, brittle) in new[] { (TestMaterials.Ceramic, true), (TestMaterials.MildSteel, false) })
         {
             float lim = TestMaterials.LimitThicknessMm(spec, round);
-            var target = PlateTargets.Stack(new[] { TargetPlate.Of(spec, lim * 1.3f, 0f) });
+            var target = TestTargets.Stack(new[] { TargetPlate.Of(spec, lim * 1.3f, 0f) });
             var state = new ShipDamageState(target);
             var first = TestMaterials.Shoot(target, round, state);
             var second = TestMaterials.Shoot(target, round, state, seed: 2);
@@ -196,9 +194,9 @@ public class MaterialSpecTests(ITestOutputHelper output)
     public void RicochetWindow_MovesWithHardness()
     {
         var p = TestMaterials.FullBoreAp; // window 70–80°
-        var hard = PlateTargets.Stack(new[] { TargetPlate.Of(TestMaterials.Ceramic, 50, 0) }).Plates[0];
-        var soft = PlateTargets.Stack(new[] { TargetPlate.Of(TestMaterials.Plastic, 50, 0) }).Plates[0];
-        var rha = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 50, 0) }).Plates[0];
+        var hard = TestTargets.Stack(new[] { TargetPlate.Of(TestMaterials.Ceramic, 50, 0) }).Plates[0];
+        var soft = TestTargets.Stack(new[] { TargetPlate.Of(TestMaterials.Plastic, 50, 0) }).Plates[0];
+        var rha = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Rha, 50, 0) }).Plates[0];
         Assert.Equal(BallisticSolver3D.RicochetProbability(p, 72f), BallisticSolver3D.RicochetProbability(p, 72f, rha));
         Assert.True(BallisticSolver3D.RicochetProbability(p, 72f, hard) > BallisticSolver3D.RicochetProbability(p, 72f, rha));
         Assert.True(BallisticSolver3D.RicochetProbability(p, 72f, soft) < BallisticSolver3D.RicochetProbability(p, 72f, rha));
@@ -209,8 +207,8 @@ public class MaterialSpecTests(ITestOutputHelper output)
     {
         const float v = 7000f;
         float Crit(MaterialSpec bumper) =>
-            Hv.CriticalDiameter(PlateTargets.Whipple(bumper, Hv.Bumper, Hv.GapM, MaterialSpec.Aluminium, Hv.RearWall), 1, v);
-        float al = Hv.CriticalDiameter(PlateTargets.Whipple(Hv.Bumper, Hv.GapM, Hv.RearWall), 1, v);
+            Hv.CriticalDiameter(TestTargets.Whipple(bumper, Hv.Bumper, Hv.GapM, SampleMaterials.Aluminium, Hv.RearWall), 1, v);
+        float al = Hv.CriticalDiameter(TestTargets.Whipple(Hv.Bumper, Hv.GapM, Hv.RearWall), 1, v);
         float alDerived = Crit(TestMaterials.Aluminium);
         float plastic = Crit(TestMaterials.Plastic);
         float steel = Crit(TestMaterials.Steel);
@@ -229,8 +227,8 @@ public class MaterialSpecTests(ITestOutputHelper output)
             new ArmourLayer(TestMaterials.Ceramic, 12f, 0.15f),
             new ArmourLayer(TestMaterials.ArmourSteel, 25f, 0.05f),
         };
-        var byLayers = PlateTargets.Layered(layers);
-        var byHand = PlateTargets.Stack(new[]
+        var byLayers = TestTargets.Layered(layers);
+        var byHand = TestTargets.Stack(new[]
         {
             TargetPlate.Of(TestMaterials.Aluminium, 2f, 0f),
             TargetPlate.Of(TestMaterials.Ceramic, 12f, 2f / 1000f + 0.15f),
@@ -267,7 +265,7 @@ public class MaterialSpecTests(ITestOutputHelper output)
             Assert.True(d.RhaFactor > 0 && d.DensityKgM3 > 0 && h.YieldMPa > 0 && h.BrinellHardness > 0 && h.BarSoundSpeedKmS > 0);
             foreach (var p in new[] { TestMaterials.Autocannon, Hv.AlSphere(3f, 7000f), WeaponPresets.Heat, WeaponPresets.Hesh })
             {
-                var r = TestMaterials.Shoot(PlateTargets.Stack(new[] { TargetPlate.Of(m, 20f, 0f), TargetPlate.Of(m, 20f, 0.2f) }), p);
+                var r = TestMaterials.Shoot(TestTargets.Stack(new[] { TargetPlate.Of(m, 20f, 0f), TargetPlate.Of(m, 20f, 0.2f) }), p);
                 foreach (var e in r.Events)
                     Assert.True(float.IsFinite(e.EffectiveMm) && float.IsFinite(e.PenetrationMm) && float.IsFinite(e.VelocityAfter), $"{m.Key}: NaN in {e.Kind}");
             }
@@ -282,7 +280,7 @@ public class MaterialSpecTests(ITestOutputHelper output)
             Armour = ArmourSpec.Uniform(ZoneArmour.Layered(new ArmourLayer(TestMaterials.Aluminium, 3f),
                 new ArmourLayer(TestMaterials.Ceramic, 20f, 0.2f), new ArmourLayer(TestMaterials.ArmourSteel, 30f, 0.05f))),
         };
-        var ship = ShipLayout3DBuilder.Build(spec);
+        var ship = TestTargets.Build(spec);
         var shots = Enumerable.Range(0, 24).Select(i => new ShotRequest(WeaponPresets.All[i % WeaponPresets.All.Count], i * 15f, (i % 5) * 6f - 12f,
             new Vector3((i % 7 - 3) * 2f, 0, 0), (ulong)i)).ToArray();
         byte[] Run()
@@ -315,7 +313,7 @@ public class MaterialSpecTests(ITestOutputHelper output)
             "[{\"Key\":\"armor:plastic\",\"DensityKgM3\":1175,\"HeatCapacityJKgK\":1500,\"ThermalConductivityWmK\":0.2," +
             "\"MeltingPointK\":430,\"YieldStrengthPa\":50e6,\"TensileStrengthPa\":65e6,\"HardnessBrinell\":20,\"Reflectivity\":0.05}]");
         Assert.Equal(TestMaterials.Plastic, reg["armor:plastic"]);
-        Assert.Same(MaterialSpec.Rha, reg["rha"]);
+        Assert.False(reg.TryGet("rha", out _)); // a registry starts empty: Core has no presets
         Assert.Equal(MaterialSpec.FromProfile("k", 1, 2, 3, 4, 5, 6, 7, 0.1, 0.2, 300, 500),
             new MaterialSpec("k", 1, 2, 3, 4, 5, 6, 7, 0.1, 0.2) { ReflectivityOnsetNm = 300, ReflectivityFullNm = 500 });
     }
@@ -334,7 +332,7 @@ public class MaterialShipTests(ITestOutputHelper output)
     private static ShipModel LayeredXerxes()
     {
         var x = ShipPresets.All.First(s => s.Id == "xerxes");
-        return ShipLayout3DBuilder.Build(x with { Armour = x.Armour with { Broadside = ZoneArmour.Layered(Belt) } });
+        return TestTargets.Build(x with { Armour = x.Armour with { Broadside = ZoneArmour.Layered(Belt) } });
     }
 
     [Fact]
@@ -381,7 +379,7 @@ public class MaterialShipTests(ITestOutputHelper output)
     public void Snapshot_DifferentMaterialsAreRefused_SameMaterialsRoundTripExactly()
     {
         var x = ShipPresets.All.First(s => s.Id == "xerxes");
-        ShipModel Build(MaterialSpec m) => ShipLayout3DBuilder.Build(x with { Armour = ArmourSpec.FromBelt(m, 45f) });
+        ShipModel Build(MaterialSpec m) => TestTargets.Build(x with { Armour = ArmourSpec.FromBelt(m, 45f) });
         var plastic = Build(TestMaterials.Plastic);
         var s = new DamageSession(plastic, true, null, 0);
         s.Fire(GasFireBenchmark.FuelTankShot(plastic, WeaponPresets.Aphe, 7), 0);
@@ -398,13 +396,13 @@ public class MaterialShipTests(ITestOutputHelper output)
 
         // Different materials: refused.
         foreach (var other in new[] { Build(TestMaterials.CarbonFibre), Build(TestMaterials.Plastic with { HardnessBrinell = 21 }),
-                     ShipLayout3DBuilder.Build(x with { Armour = ArmourSpec.FromBelt(ArmourMaterial.Composite, 45f) }) })
+                     TestTargets.Build(x with { Armour = ArmourSpec.FromBelt(ArmourMaterial.Composite, 45f) }) })
         {
             Assert.False(DamageSession.TryLoadSnapshot(other, data, null, out _, out string why));
             Assert.Contains("different ship model", why);
         }
         // Module materials count too.
-        var withModuleMat = ShipLayout3DBuilder.Build(x with
+        var withModuleMat = TestTargets.Build(x with
         {
             Armour = ArmourSpec.FromBelt(TestMaterials.Plastic, 45f),
             Components = x.Components.Select(c => c with { Material = TestMaterials.Aluminium }).ToList(),
@@ -412,14 +410,14 @@ public class MaterialShipTests(ITestOutputHelper output)
         Assert.False(DamageSession.TryLoadSnapshot(withModuleMat, data, null, out _, out _));
         // Preset-only ships keep the fingerprint they had before materials existed (covered by the reference run).
         Assert.Equal(DamageSnapshot.ModelFingerprint(TestUtil.Ship("xerxes")),
-            DamageSnapshot.ModelFingerprint(ShipLayout3DBuilder.Build(x with { BulkheadSpec = MaterialSpec.StructuralSteel })));
+            DamageSnapshot.ModelFingerprint(TestTargets.Build(x with { BulkheadSpec = SampleMaterials.StructuralSteel })));
     }
 
     /// <summary>A 400 kg pool fire next to a midship fuel tank (no shot, so module materials do not change the ballistics).</summary>
     private static (float HpLost, double Burned, double PeakT) PoolFire(Func<ComponentSpec, ComponentSpec> change, double seconds = 6)
     {
         var x = ShipPresets.All.First(s => s.Id == "xerxes");
-        var ship = ShipLayout3DBuilder.Build(x with { Components = x.Components.Select(change).ToList() });
+        var ship = TestTargets.Build(x with { Components = x.Components.Select(change).ToList() });
         var s = new DamageSession(ship, true, null, 0);
         var g = s.Gas!;
         var space = g.SpaceBlock(2);

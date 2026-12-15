@@ -12,6 +12,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The viewer's sample materials file (DamageSim3D.Core ships no materials); loaded explicitly by SampleMaterials. -->
+    <None Include="..\..\src\DamageSim3D.Viewer\Data\materials.json" Link="Data\materials.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\DamageSim3D.Core\DamageSim3D.Core.csproj" />
   </ItemGroup>
 </Project>

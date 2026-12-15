@@ -90,12 +90,12 @@ public class HypervelocityModelTests
     [Fact]
     public void Breakup_IsContinuousAcrossTheBlend()
     {
-        var p = Hv.AlSphere(4f, 3000f);
-        float full = HypervelocityModel.Breakup(p with { VelocityMs = 3600f }, 3600f, 1f, ArmourMaterial.Aluminium, 1.6f, 3564f).KineticEnergyJ;
+        var p = SampleMaterials.Resolve(Hv.AlSphere(4f, 3000f));
+        float full = HypervelocityModel.Breakup(p with { VelocityMs = 3600f }, 3600f, 1f, SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity, 1.6f, 3564f).KineticEnergyJ;
         float prevF = 0f, prevE = 0f;
         for (float v = 2400f; v <= 3600f; v += 5f)
         {
-            var b = HypervelocityModel.Breakup(p with { VelocityMs = v }, v, 1f, ArmourMaterial.Aluminium, 1.6f, v * 0.99f);
+            var b = HypervelocityModel.Breakup(p with { VelocityMs = v }, v, 1f, SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity, 1.6f, v * 0.99f);
             Assert.InRange(MathF.Abs(b.FragmentedFraction - prevF), 0f, 0.02f);
             Assert.InRange(MathF.Abs(b.KineticEnergyJ - prevE), 0f, 0.01f * full);
             prevF = b.FragmentedFraction; prevE = b.KineticEnergyJ;
@@ -105,7 +105,7 @@ public class HypervelocityModelTests
     [Fact]
     public void AlOnAl_ShockPressure_MatchesHandImpedanceMatch()
     {
-        var al = HypervelocityMaterials.Of(ArmourMaterial.Aluminium);
+        var al = SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity;
         var (p, up) = HypervelocityModel.ShockState(al, al, 7f);
         // Symmetric impact: u_p = V/2 = 3.5 km/s, U_s = 5.35 + 1.34·3.5 = 10.04 km/s, P = 2.7·10.04·3.5 ≈ 94.9 GPa.
         Assert.Equal(3.5f, up, 2);
@@ -115,7 +115,7 @@ public class HypervelocityModelTests
     [Fact]
     public void Regimes_FollowSpeed_ForAlOnAl()
     {
-        DebrisRegime At(float v) => HypervelocityModel.Breakup(Hv.AlSphere(5f, v), v, 1f, ArmourMaterial.Aluminium, 1.6f, v).Regime;
+        DebrisRegime At(float v) => HypervelocityModel.Breakup(SampleMaterials.Resolve(Hv.AlSphere(5f, v)), v, 1f, SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity, 1.6f, v).Regime;
         Assert.Equal(DebrisRegime.Ballistic, At(2800f));
         Assert.Equal(DebrisRegime.Shatter, At(4500f));
         Assert.Equal(DebrisRegime.Melt, At(7500f));
@@ -124,9 +124,9 @@ public class HypervelocityModelTests
     [Fact]
     public void ThinBumper_FragmentsLessThanAdequateBumper()
     {
-        var p = Hv.AlSphere(10f, 7000f);
-        var thin = HypervelocityModel.Breakup(p, 7000f, 1f, ArmourMaterial.Aluminium, 0.5f, 7000f);   // t/d = 0.05
-        var adequate = HypervelocityModel.Breakup(p, 7000f, 1f, ArmourMaterial.Aluminium, 2.5f, 7000f); // t/d = 0.25
+        var p = SampleMaterials.Resolve(Hv.AlSphere(10f, 7000f));
+        var thin = HypervelocityModel.Breakup(p, 7000f, 1f, SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity, 0.5f, 7000f);   // t/d = 0.05
+        var adequate = HypervelocityModel.Breakup(p, 7000f, 1f, SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity, 2.5f, 7000f); // t/d = 0.25
         Assert.True(thin.FragmentedFraction < 0.5f);
         Assert.Equal(1f, adequate.FragmentedFraction, 3);
     }
@@ -134,19 +134,19 @@ public class HypervelocityModelTests
     [Fact]
     public void AluminiumProjectileMaterial_HasPhysicalProperties()
     {
-        var p = Hv.AlSphere(5f, 7000f);
+        var p = SampleMaterials.Resolve(Hv.AlSphere(5f, 7000f));
         Assert.Equal(2700f, p.DensityKgM3);
         Assert.True(p.DeMarreK > 2400f);
         Assert.True(p.PenetrationAt(7000f) > 0f);
-        var al = HypervelocityMaterials.Of(ArmourMaterial.Aluminium);
+        var al = SampleMaterials.Table(ArmourMaterial.Aluminium).Hypervelocity;
         Assert.InRange(al.YieldMPa, 270f, 360f);
-        Assert.Equal(Materials.Get(ArmourMaterial.Aluminium).DensityKgM3, al.DensityKgM3);
+        Assert.Equal(SampleMaterials.Table(ArmourMaterial.Aluminium).DensityKgM3, al.DensityKgM3);
     }
 }
 
 public class WhippleShieldSimTests(ITestOutputHelper output)
 {
-    private static readonly ShipModel Whipple = PlateTargets.Whipple(Hv.Bumper, Hv.GapM, Hv.RearWall);
+    private static readonly ShipModel Whipple = TestTargets.Whipple(Hv.Bumper, Hv.GapM, Hv.RearWall);
 
     private void Check(float vMs, double tolerance)
     {
@@ -174,7 +174,7 @@ public class WhippleShieldSimTests(ITestOutputHelper output)
     [Fact]
     public void Whipple_StopsWhatPerforatesTheSameMetalAsOneSolidPlate()
     {
-        var solid = PlateTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Aluminium, Hv.Bumper + Hv.RearWall, 0f) });
+        var solid = TestTargets.Stack(new[] { new TargetPlate(ArmourMaterial.Aluminium, Hv.Bumper + Hv.RearWall, 0f) });
         float dSolid = Hv.CriticalDiameter(solid, 0, 7000f);
         float dWhipple = Hv.CriticalDiameter(Whipple, 1, 7000f);
         output.WriteLine($"7 km/s, 4.8 mm of Al: solid plate d_c = {dSolid:F2} mm, Whipple d_c = {dWhipple:F2} mm " +
@@ -223,7 +223,7 @@ public class WhippleShieldSimTests(ITestOutputHelper output)
     public void InadequateBumper_LetsALargeResidualFragmentThrough()
     {
         // t_b/d = 0.04: far below the ~0.2 fragmentation threshold; most of the sphere survives as a slug.
-        var thin = PlateTargets.Whipple(0.2f, Hv.GapM, Hv.RearWall);
+        var thin = TestTargets.Whipple(0.2f, Hv.GapM, Hv.RearWall);
         var r = Hv.Shoot(thin, Hv.AlSphere(5f, 7000f));
         Assert.True(Hv.Perforated(r, 1));
         Assert.True(Hv.Perforated(Hv.Shoot(Whipple, Hv.AlSphere(5f, 7000f), hv: false), 1),
