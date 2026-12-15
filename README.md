@@ -157,6 +157,14 @@ The six built-in materials are now fixed `MaterialSpec` instances with their ori
 byte-identical results and snapshot fingerprints. Formulas, constants, a per-kg comparison (plastic and carbon fibre come out
 worse than steel; ceramic is best but cracks) and the limits are in [docs/materials.md](docs/materials.md).
 
+Material numbers come from a moddable data file, `materials.json`. It is embedded and also copied to `Data/` beside the
+binaries, and it holds the original preset tables. Where the file has an entry, the entry wins. Materials without one are
+derived from their profile, and every such fallback is logged (`ShipModel.MaterialReport`, a log sink, and the viewer's
+`--materials-report`). Mods overlay more files per entry and per field (`MaterialDatabase.LoadWithMods(folder)`). A
+`ShipSpec` can carry a material table (`Materials`), and zones, armour layers, modules, contents, bulkheads and projectiles can
+name materials by key. `DamageSession.Create(spec, database)` builds and resolves everything. See "Materials file", "Projectile
+materials" and "Filling a ship from an external builder" in [docs/materials.md](docs/materials.md).
+
 ## Adaptive gas and fire
 
 - **Coarse blocks:** one per module interior and one per hull space hold O₂, inert gas, fuel and a temperature. They cost nothing until breached.

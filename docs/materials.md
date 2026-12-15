@@ -9,6 +9,11 @@ Now the caller can hand in the material itself as a `MaterialSpec`. The engine w
 the material's physical properties. The six presets still exist, as fixed `MaterialSpec` instances. A ship built only from
 presets gives exactly the results it always did, byte for byte. Its snapshot fingerprint is also unchanged.
 
+The numbers themselves live in a moddable data file, `materials.json` (see "Materials file" below). Where the file has an
+entry for a material, the entry wins. The derivation described here is the fallback for materials without one, field by field,
+and every fallback is logged. A ship definition can carry its own material table, and every zone, armour layer, module,
+contents block, bulkhead and projectile can refer to a material by key (see "Filling a ship from an external builder").
+
 ## MaterialSpec
 
 `MaterialSpec` is an immutable record. Its ten positional fields are Pulsar4X's `MaterialProfile` fields, in the same order:
@@ -250,6 +255,8 @@ As a result:
   recorded on main before the change.
 - A snapshot is refused by a ship whose materials differ in any field.
 - A separately built ship with equal materials accepts the snapshot.
+- With a materials file, the content of the entries in use and the ship's material table are part of the fingerprint too
+  (see "Fingerprint rule" below).
 
 ## Registry and serialisation
 
@@ -258,8 +265,298 @@ As a result:
 - `MaterialSpec.WriteTo` and `MaterialSpec.ReadFrom` let a host store specs in its own save format.
 - `MaterialSpec.ContentHash()` is the stable hash used in fingerprints.
 
+## Materials file (the source of truth)
+
+DamageSim3D keeps its material numbers in a data file, so a mod can change or add materials without recompiling.
+
+- **Default file:** `src/DamageSim3D.Core/Data/materials.json`. It is embedded in the assembly (`MaterialDatabase.Default`)
+  and also copied beside the binaries as `Data/materials.json`, so modders can see and copy it. It holds the six built-in
+  presets and the three built-in rounds. Its numbers are exactly the original hard-coded tables. A test resolves every preset
+  and round through it and compares against the fixed instances. The reference run (hash recorded on main) gives the same hash
+  with `MaterialDatabase.Default`.
+- **Entry wins:** where an entry exists, its numbers are used. The derivation from the `MaterialSpec` profile (described above)
+  is only the fallback: for materials with no entry (for example a modded resource), and field by field for the numbers an
+  entry leaves out.
+- **Fallbacks are visible:** every fallback is recorded on the ship (`ShipModel.MaterialReport`), sent to the log sink, and
+  printed by the viewer.
+
+### Format
+
+```json
+{
+  "schema": 1,
+  "_comment": "anything starting with _ is ignored",
+  "materials": [
+    {
+      "id": "structural-steel",
+      "aliases": [ "steel", "iron" ],
+      "name": "Structural steel",
+      "source": "Where the numbers come from (free text, like SandSim's file).",
+      "profile":  { "densityKgM3": 7850, "heatCapacityJKgK": 486, "thermalConductivityWmK": 50, "meltingPointK": 1723,
+                    "yieldStrengthPa": 250e6, "tensileStrengthPa": 400e6, "hardnessBrinell": 120, "reflectivity": 0.55, "elasticity": 0.5 },
+      "profileOverride": { },
+      "armour":   { "class": "metal", "rhaFactor": 0.7, "brittleness": 0, "multiHitLossPerHit": 0, "multiHitFloor": 1,
+                    "shatterSpeedScale": 1, "ricochetShiftDeg": 0, "spallCountScale": 1, "spallPenetrationScale": 1 },
+      "shock":    { "name": "Structural steel", "c0KmS": 4.57, "s": 1.49, "barSoundSpeedKmS": 5.05,
+                    "meltOnsetGPa": 200, "meltCompleteGPa": 280, "vaporisationOnsetGPa": 0 },
+      "fire":     { "fireVulnerability": 1, "hotGasThresholdScale": 1 },
+      "projectile": { "deMarreK": 2400, "shatterVelocityMs": 950, "normalises": true, "fastRicochetMinDeg": 0, "fastRicochetMaxDeg": 0 }
+    }
+  ]
+}
+```
+
+General rules:
+
+- `schema` is required. This build reads version 1 and refuses any other version.
+- `id` is required. Ids and aliases are case-insensitive and are stored in lower case.
+- Every group and every field is optional.
+- Numbers are parsed with System.Text.Json, so parsing does not depend on the culture. `950e6` is fine.
+- Comments and trailing commas are allowed.
+- A JSON `null` for a field removes a value that an earlier file set, so that field is derived again.
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `profile.*` | SI, as `MaterialSpec` | Base physical fields, used where the caller's profile gives none (or for an entry used by key only). Fields: `densityKgM3`, `heatCapacityJKgK`, `thermalConductivityWmK`, `meltingPointK`, `yieldStrengthPa`, `tensileStrengthPa`, `hardnessBrinell`, `reflectivity`, `elasticity`, `reflectivityOnsetNm`, `reflectivityFullNm`, `fractureStrain`, `youngsModulusPa`, `latentHeatFusionJKg`, `boilingPointK`, `latentHeatVaporisationJKg` |
+| `profileOverride.*` | same | The same fields, but they **replace** the caller's values |
+| `armour.class` | metal / ceramic / polymer | Picks the generic shock data when those numbers are derived |
+| `armour.rhaFactor` | mm RHA per mm | Kinetic resistance relative to RHA (the De Marre plate factor) |
+| `armour.brittleness` | 0..1 | 0 = ductile, 1 = hard and brittle; at 0.5 or more a hit records `PlateFractured` |
+| `armour.multiHitLossPerHit`, `armour.multiHitFloor` | 0..1 | Share of the RHA factor lost per earlier hit on the same plate, and the lowest share it can fall to |
+| `armour.shatterSpeedScale` | × | Multiplier on a round's shatter speed against this plate |
+| `armour.ricochetShiftDeg` | deg | Shift of the round's ricochet window |
+| `armour.spallCountScale`, `armour.spallPenetrationScale` | × | Spall fragment count and spall penetration |
+| `shock.c0KmS`, `shock.s` | km/s, – | Hugoniot U_s = C0 + s·u_p (target and penetrator) |
+| `shock.barSoundSpeedKmS` | km/s | Bar sound speed √(E/ρ) of the cratering law |
+| `shock.meltOnsetGPa`, `shock.meltCompleteGPa` | GPa | Shock pressures for incipient and complete melting on release |
+| `shock.vaporisationOnsetGPa` | GPa | Incipient vaporisation (informational) |
+| `fire.fireVulnerability`, `fire.hotGasThresholdScale` | × | Module fire / hot-gas damage multiplier, and the hot-gas threshold scale |
+| `fire.heatOfCombustionJKg`, `fire.ignitionTemperatureK`, `fire.stoichO2PerKg` | J/kg, K, kg/kg | Fuel numbers (contents). These win over the caller's `MaterialSpec` values |
+| `fire.burnRateScale` | × | Fuel: multiplies the config's `BurnRateBase`, `BurnRatePerKgFuel` and `MaxCellBurnRate` (mass-weighted over the tanks) |
+| `projectile.densityKgM3` | kg/m³ | Penetrator density (default: the material's density) |
+| `projectile.deMarreK` | – | De Marre K of the penetrator (penetrator quality; lower is better) |
+| `projectile.shatterVelocityMs` | m/s | A round that does not penetrate shatters above this speed |
+| `projectile.normalises` | bool | Turns a few degrees towards the plate normal on perforation, like capped steel AP |
+| `projectile.fastRicochetMinDeg`, `projectile.fastRicochetMaxDeg` | deg | No-ricochet window of AP above 2.5 km/s (0 / 0 = none) |
+| `name`, `shock.name`, `source` | text | Display names and the source note; not fingerprinted |
+
+`MaterialFields.All` lists every field with its range. Values outside the range are refused.
+
+### Lookup order
+
+`MaterialDatabase.Find(key)` understands the key forms of Pulsar4X's `MaterialKeys.Parse`
+(`Pulsar4X.Damage.Abstractions/MaterialKeys.cs`). It tries, in this order, and the first hit wins:
+
+1. **The whole key**, as an id or an alias. An entry `"armor:stainless-steel"` therefore beats the prefix rule below.
+2. **`armor:<id>`:** the resource id `<id>`.
+3. **`contents:<id>`:** the cargo or resource id `<id>`.
+4. **`composite:a=0.300|b=0.700`:** the dominant part, that is the largest mass fraction (ties go to the smaller id, ordinal),
+   parsed as `MaterialKeys.Parse` does. A malformed composite is a plain key, so only step 1 applies to it.
+
+Keys of the form `component:<design>` and other plain ids have no further step. With no entry, the material is derived from its
+profile, and that fallback is logged.
+
+In the default file, `steel` and `iron` are aliases of `structural-steel`, and `aluminum` is an alias of `aluminium`.
+
+### Resolution: what the entry gives and what the profile gives
+
+`ShipLayout3DBuilder.Build(spec, database)` and `DamageSession.Create(spec, database = Default)` resolve every material of the
+ship through the database. `database.Resolve(spec)` does the same for a single material. For each material:
+
+- **Base physical fields** (density, strength, hardness, ...) come from `profileOverride` if the entry has it, else from the
+  caller's profile (a `MaterialSpec` from Pulsar's `MaterialProfile`), else from the entry's `profile`. If none of these has
+  a value, the documented fallback applies and is logged as `profile.<field>`.
+  - So the **profile is the authority** for physical numbers: a Pulsar stainless profile with density 7900 keeps 7900.
+  - The **entry is the authority** for the ballistic numbers (RHA factor 0.90, shock row).
+- **Ballistic, shock, fire and projectile numbers** come from the entry where it has them. Each missing field is derived from
+  the merged profile on its own, using the entry's shock data and class when those are given. Each such field is logged.
+- **A preset whose entry gives exactly its original numbers** stays the preset instance. With the default file, preset ships
+  are therefore byte-identical, with the same plates and fingerprints. A mod that changes `rha` turns enum-built RHA plates into
+  plates of the modded material.
+- **`ShipLayout3DBuilder.Build(spec)`**, without a database, is the old behaviour: no file, caller specs derived, presets fixed.
+  Keys still resolve through `ShipSpec.Materials`.
+
+### Overlay rules (mods)
+
+- `MaterialDatabase.Load(path)` reads one file. `LoadDirectory(dir)` reads every `*.json` in the folder (not recursive), in
+  ordinal file-name order. `LoadWithMods(dir)` is `Default.Overlay(LoadDirectory(dir))`. `Merge(layers)` overlays layers in order.
+- Later files win **per entry and per field**:
+  - an entry with a new id is added;
+  - an entry with an existing id is merged field by field (the later value wins, and a `null` removes the field);
+  - `aliases` is replaced as a whole list when the later file gives one;
+  - `source` is replaced when given.
+- An alias that is already another entry's id or alias is an error that names both entries and their files.
+- **Malformed files** throw `MaterialFileException`, with `File`, `EntryId` (the id, or `#index` when the id is missing) and
+  `Field`. The message names all three, for example `materials file 'mod.json', entry 'x', field 'armour.rhaFactor': must be a
+  number`. This covers invalid JSON (with line and byte), a missing or unsupported `schema`, a missing `id`, wrong types,
+  out-of-range or non-finite numbers, and duplicate ids or fields.
+- **Unknown fields** are ignored, with a warning in `database.Warnings`. The warning is also sent to the log sink.
+
+### The fallback log
+
+- `ShipModel.MaterialReport.Uses` lists one `MaterialUse` per (key, role), where the role is armour, structure, contents or
+  projectile. Each use gives the entry id, how the key matched, and `Source`:
+  - `BuiltIn`;
+  - `File`: every number this role uses came from the file;
+  - `FileAndDerived`: `DerivedFields` names the numbers derived from the profile;
+  - `Derived`: no entry.
+- `MaterialReport.Fallbacks` holds the uses with derived numbers. Projectiles fired at the ship add their uses as they are
+  resolved.
+- `database.WithLog(sink)` returns the same database with an `Action<MaterialLogMessage>` sink, and sends the load warnings to
+  it straight away. Each use is sent as Info, and each fallback as Warning (`fallback: material 'ceramic' (Armour, zone Broadside
+  layer 1): NO materials file entry; every number derived from the profile`). The engine never writes to the console.
+- The viewer prints the report: `--materials <file|folder>` overlays files on the default and prints at start-up, and
+  `--materials-report` prints a headless report.
+
+### Fingerprint rule
+
+- `MaterialSpec.ContentHash()` of a resolved spec adds the **canonical content of the entry** it used.
+  - Canonical content: the id plus every numeric, boolean and class field, sorted by path, with numbers as IEEE bits.
+  - Left out: `source`, the display names, aliases, whitespace, field and entry order, and the file name.
+  - The hash also covers **every resolved number, derived fallbacks included**.
+- Plates and modules already put their material's `ContentHash` in `ModelFingerprint`. The ship's material table
+  (`ShipSpec.Materials`) is added too, sorted by key, so the dictionary's insertion order does not matter. As a result:
+  - a snapshot is refused when the file or a mod changes an entry the ship uses, or when a fallback would derive different
+    numbers;
+  - a snapshot still loads after reformatting, reordering, editing `source` notes, or changing entries for materials the ship
+    does not use.
+
+  One edge case: a preset plate whose entry still gives exactly its original numbers hashes as the preset, so an edit to that
+  entry that leaves its armour numbers alone (say its projectile group) does not refuse a snapshot. The physics of that ship is
+  unchanged.
+- Shots: `HitReplay3D.ProjectileMaterialHash` is the `ContentHash` of the round's caller material. `ToDeterministicBytes()`
+  writes it (built-in rounds have 0 and keep their bytes), and `ProjectileSpec.Fingerprint()` covers it too. A logged or
+  replayed shot with another projectile material, or another entry for it, does not compare equal.
+  `ToDeterministicBytes(includeProjectileMaterial: false)` compares only what the shot did.
+
+## Projectile materials
+
+`ProjectileSpec` (enum `ProjectileMaterial`: steel, tungsten, aluminium) can also take a caller material:
+
+- `CustomMaterial = spec` carries a `MaterialSpec` directly;
+- `MaterialKey = "tungsten"` names a key, looked up in the target ship's material table, then in the database.
+
+The enum stays the default, and the existing constructor and fields work as before. When the round is fired at a ship, the
+material is resolved through that ship's table and database (`ShipModel.ResolveProjectile`, which the solver calls). For a
+target with no database, such as a `PlateTargets` stack, use `database.Resolve(projectile, table)`. Resolution follows the
+same rules as above: the entry wins, missing fields are derived one by one, and fallbacks are logged with role `Projectile`.
+
+The numbers in use are in `ProjectileSpec.MaterialData` (`ProjectileMaterialData`):
+
+| Number | Entry field | Derived from the profile when there is no entry |
+|---|---|---|
+| Density | `projectile.densityKgM3`, else the material's density | ρ |
+| De Marre K | `projectile.deMarreK` | `K = 2400·(7850/ρ)^0.25·max(1, 300 MPa/σ)^0.25` (the density exponent was fitted on the three built-in rounds, within 5 %; soft penetrators below 300 MPa flow strength deform and lose) |
+| Shatter speed | `projectile.shatterVelocityMs` | `950·(σ/1380 MPa)^0.25·(1 − 0.5·brittleness)` m/s (brittle ceramics shatter early) |
+| Normalises | `projectile.normalises` | metal, ductile (≥ 0.5), not brittle, HB ≥ 150 |
+| Fast no-ricochet window | `projectile.fastRicochetMin/MaxDeg` | 78–86° when ρ ≥ 12000 (heavy-metal rods) |
+| Hugoniot C0, s; melt onset and complete | `shock.*` | as for armour (given values, else by class; melt from c·(Tm − T0) and L_f) |
+
+Here σ is the flow strength max(3.45 MPa·HB, yield). The constants are in `MaterialConstants`. The tungsten round's 2200 m/s
+shatter speed is a design value that the derivation does not reproduce. That is one reason the file is the source of truth.
+
+The default file reproduces the built-in rounds: `steel` (the `structural-steel` entry), `tungsten` and `aluminium`. A round
+with `MaterialKey = ProjectileMaterialData.DefaultKey(material)` gives results identical to the enum round, which is tested on
+ships and plate stacks, kinetic and hypervelocity.
+
+## Filling a ship from an external builder
+
+The ship definition carries everything an external builder knows:
+
+- **A material table:** `ShipSpec.Materials`, key → `MaterialSpec`, with `TryGetMaterial` and `GetMaterial`.
+- **Armour zones by key or by spec:** `ZoneArmour.Of(key, mm)`, `ZoneArmour.Of(spec, mm)`, or layered with
+  `ZoneArmour.Layered(...)`. A layer is `ArmourLayer.Ref(key, mm, gapBeforeM)` or `new ArmourLayer(spec, mm, gapBeforeM)`.
+- **Modules** with their name, role (`ComponentCategory`) and HP, plus a structure material (`MaterialKey` or `Material`) and
+  contents (`ContentsKey` or `Contents`).
+- **Bulkheads:** `BulkheadMaterialKey`, `BulkheadSpec` or the enum.
+- **The hull shell** is the zones' outer layer.
+
+Keys win over specs, and specs win over enums. Enums and specs can be mixed freely.
+
+```csharp
+// 1. The material table, from the scene's MaterialProfiles (key -> MaterialSpec).
+static MaterialSpec Spec(MaterialProfile p) => MaterialSpec.FromProfile(p.Key, p.DensityKgM3, p.HeatCapacityJKgK,
+    p.ThermalConductivityWmK, p.MeltingPointK, p.YieldStrengthPa, p.TensileStrengthPa, p.HardnessBrinell, p.Reflectivity,
+    p.Elasticity, p.ReflectivityOnsetNm, p.ReflectivityFullNm);
+var table = scene.Materials.ToDictionary(p => p.Key, Spec, StringComparer.Ordinal);
+// (e.g. "armor:stainless-steel", "armor:aluminium", "ceramic", "steel", "plastic", "rp-1", "tungsten")
+
+// 2. Hull zones: a layered belt (bumper, gap, ceramic, backing) and single plates, all by key.
+var belt = ZoneArmour.Layered(
+    ArmourLayer.Ref("armor:aluminium", 3f),
+    ArmourLayer.Ref("ceramic", 20f, gapBeforeM: 0.3f),
+    ArmourLayer.Ref("armor:stainless-steel", 60f));
+var skin = ZoneArmour.Of("armor:stainless-steel", 25f);
+
+// 3. Modules: name, role and HP as before, plus their materials by key.
+var spec = new ShipSpec("frigate-1", "Frigate", "built by an external builder", 52f, 9.5f, 8.5f,
+    new ArmourSpec(Bow: skin, Broadside: belt, Dorsal: skin, Ventral: skin, Stern: ZoneArmour.Of("armor:aluminium", 10f)),
+    new[]
+    {
+        new ComponentSpec("sensor-1", "Sensor suite", ComponentCategory.Sensor, 4_000, 12, 20) { MaterialKey = "plastic" },
+        new ComponentSpec("bridge", "Bridge", ComponentCategory.Bridge, 12_000, 40, 35) { MaterialKey = "plastic" },
+        new ComponentSpec("gun-1", "Railgun", ComponentCategory.Weapon, 15_000, 30, 40) { MaterialKey = "steel" },
+        new ComponentSpec("mag-1", "Magazine", ComponentCategory.Magazine, 60_000, 60, 45) { MaterialKey = "steel" },
+        new ComponentSpec("tank-1", "Fuel tank", ComponentCategory.FuelTank, 75_000, 90, 40) { MaterialKey = "armor:aluminium", ContentsKey = "rp-1" },
+        new ComponentSpec("reactor-1", "Fusion reactor", ComponentCategory.Reactor, 120_000, 50, 90) { MaterialKey = "steel" },
+        new ComponentSpec("drive-1", "Main drive", ComponentCategory.Engine, 90_000, 70, 80) { MaterialKey = "steel" },
+    })
+{
+    Materials = table,
+    BulkheadMaterialKey = "steel",
+};
+
+// 4. The session: built-in file + the game's mod-data folder, with a log sink.
+var db = MaterialDatabase.LoadWithMods(modDataFolder).WithLog(m => logger.Log(m.ToString()));
+var session = DamageSession.Create(spec, db, adaptive: true, config: null, gameTimeS: now);
+foreach (var f in session.Ship.MaterialReport.Fallbacks) logger.Log(f.ToString()); // ceramic, plastic, rp-1: no entry
+
+// 5. Hit it: a tungsten round named by key (table profile + file entry), then snapshot.
+var round = new ProjectileSpec("40 mm W AP", WarheadType.AP, 40f, 2.2f, 1200f) { MaterialKey = "tungsten" };
+HitReplay3D hit = session.Fire(new ShotRequest(round, AzimuthDeg: 90f, ElevationDeg: 0f, AimPoint: Vector3.Zero, Seed: 1), gameTimeS: now + 1);
+byte[] snapshot = session.SaveSnapshot();
+// Later: rebuild with the same spec and database, then DamageSession.TryLoadSnapshot(ShipLayout3DBuilder.Build(spec, db), snapshot, null, ...).
+```
+
+The test `ExternalBuilderShipTests.ShipFromCallerMaterialsOnly_WorksEndToEnd` runs this ship, with literal profiles, end to
+end:
+
+- every plate carries a caller material;
+- a kinetic hit, a 6 km/s hypervelocity hit and a fuel fire;
+- a snapshot round trip on a separately built ship, with the table in reverse insertion order;
+- a refusal when the table changes.
+
+An unknown key throws `MaterialKeyNotFoundException` with `Key` and `Where`, for example "zone Dorsal" or
+"module tank-1 contents". The message lists the table's keys and the database's files. A key that is not in the table but has a
+file entry with a `profile` is built from that entry.
+
+## How SandSim's equivalent is organised, and how this differs
+
+- **SandSim:** `Data/materials.json` (shipped in Pulsar as `Pulsar4X/lib/SandSim/Data/materials.json`, `{"materials":[{name,
+  density, cpSolid, meltK, ..., yieldPa, tensilePa, ..., "source"}]}`) holds SandSim's own fixed set of materials (steel,
+  aluminium, titanium, copper, plastic, ceramic, water, ...).
+- **The Pulsar wrapper:** maps Pulsar resource ids onto those names with `MaterialMapper.Table`
+  (Pulsar4X.Damage.SandSim, `src/Pulsar4X.Damage.SandSim/MaterialMapper.cs`). That table is hard-coded C#. Unknown ids,
+  component blends and loose contents go to the nearest SandSim material by density.
+
+DamageSim3D differs in these ways:
+
+- **The mapping is the data file.** Entries are keyed by Pulsar ids, with aliases and the `armor:` / `contents:` / `composite:`
+  rules. A mod adds an id or overrides a number in JSON, without recompiling.
+- **Overlay by field.** Mods overlay per entry and per field instead of replacing the file.
+- **No nearest-material snapping.** An unmatched material is not snapped to a near neighbour. It keeps its own profile numbers,
+  derived physically, and the fallback is logged.
+- **The profile stays the authority** for physical fields, unless an entry says `profileOverride`. The file adds what a
+  profile cannot say: RHA factor, shock row, shatter and ricochet behaviour, penetrator quality and fuel numbers.
+- **Fingerprints.** The content of the entries in use is part of the snapshot and shot fingerprints.
+
 ## Limits and guesses
 
+- The default materials file has entries only for the six presets and the three built-in rounds. Other Pulsar ids, such as
+  plastic, carbon-fibre, ceramic, copper and the fuels, have no entry yet. They are derived from their profiles and show up as
+  fallbacks in the log. Pulsar (or a mod) can add entries for them.
+- The tungsten entry's specific heat, conductivity and UTS are approximate typical heavy-alloy values. Its density, yield,
+  hardness, penetrator numbers and shock row are the original tables.
 - The RHA factor is one static number per material, taken at 1.5 km/s. Real mass efficiencies depend on speed. In the model,
   plastic and carbon fibre gain a little as speed rises and ceramic loses a little.
 - Brinell hardness is the input that decides how ceramics behave. A host that derives hardness from UTS will make ceramics soft,
