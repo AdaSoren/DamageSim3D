@@ -17,7 +17,7 @@ public sealed class XRayOptions
 }
 
 /// <summary>
-/// armour-penetration-style X-ray render of the ship and hit-cam replays, drawn with painter-sorted triangles into an ImGui draw
+/// X-ray hit-camera render of the ship and hit-cam replays, drawn with painter-sorted triangles into an ImGui draw
 /// list (no GPU pipeline needed: SDL's 2D renderer draws ImGui's geometry).
 /// </summary>
 public sealed class XRayRenderer

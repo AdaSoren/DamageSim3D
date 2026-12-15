@@ -1,6 +1,6 @@
 # DamageSim3D
 
-A standalone C# prototype of armour-penetration-style 3D ballistics against Pulsar4X-style ships, with an interactive X-ray
+A standalone C# prototype of armour-penetration 3D ballistics against Pulsar4X-style ships, with an interactive X-ray
 hit-cam viewer.
 
 ![X-ray hit-cam](docs/xray-hitcam.png)

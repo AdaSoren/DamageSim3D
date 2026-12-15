@@ -28,7 +28,7 @@ public readonly record struct PlateImpact(
     float AngleDeg, float CosAngle, float NominalMm, float RhaMm, float EffectiveMm, bool Overmatch, bool FromOutside);
 
 /// <summary>
-/// armour-penetration-style 3D ballistics: volumetric impact sampling, obliquity / effective thickness, overmatch, ricochet,
+/// Armour-penetration 3D ballistics: volumetric impact sampling, obliquity / effective thickness, overmatch, ricochet,
 /// De Marre penetration with residual velocity, module absorption, spall cones, APHE fuse/burst, HEAT jets, HESH scabbing,
 /// HE blast, and secondary hazards (fuel fires, ammo detonations). Deterministic for a given seed.
 /// Not thread-safe: use one solver per thread (it keeps scratch buffers to stay allocation-light).

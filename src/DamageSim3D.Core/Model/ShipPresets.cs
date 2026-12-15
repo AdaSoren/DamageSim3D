@@ -4,7 +4,7 @@ namespace DamageSim3D.Core.Model;
 /// Preset ships modelled on Pulsar4X's Expanse Flashpoint designs
 /// (GameData/scenarios/expanse-flashpoint/designs/shipDesigns.json): same component lists and counts, same armour material.
 /// Pulsar's armour "Thickness" (stainless 3 for the Xerxes, aluminium 3 for the Tachi, stainless 4 for the Leonidas) is scaled
-/// ×15 into a armour-penetration-like belt in mm, then spread over the zones (bow 1.4×, belt 1×, deck 0.7×, keel 0.6×, stern 0.5×).
+/// ×15 into a belt thickness in mm, then spread over the zones (bow 1.4×, belt 1×, deck 0.7×, keel 0.6×, stern 0.5×).
 /// Hull dimensions, masses and volumes are prototype estimates in proportion to each class.
 /// </summary>
 public static class ShipPresets
