@@ -221,6 +221,7 @@ public sealed class XRayRenderer
         SegmentKind.HeatJet => (Rgba(0.6f, 0.85f, 1f, 1f), 4f),
         SegmentKind.HeshSpall => (Rgba(1f, 0.45f, 0.6f, 0.9f), 1.4f),
         SegmentKind.HeFragment => (Rgba(1f, 0.8f, 0.3f, 0.7f), 1.2f),
+        SegmentKind.DebrisCloud => (Rgba(0.85f, 0.5f, 1f, 0.85f), 1.3f),
         _ => (Rgba(1f, 0.15f, 0.05f, 0.9f), 2f),
     };
 
@@ -273,6 +274,7 @@ public sealed class XRayRenderer
         EventKind.NonPenetration or EventKind.Shatter => Rgba(1f, 0.35f, 0.3f, 1f),
         EventKind.AmmoDetonation or EventKind.ReactorBreach => Rgba(1f, 0.2f, 0.1f, 1f),
         EventKind.FuelFire => Rgba(1f, 0.55f, 0.1f, 1f),
+        EventKind.DebrisCloud => Rgba(0.85f, 0.5f, 1f, 1f),
         _ => Rgba(1f, 0.9f, 0.5f, 1f),
     };
 
@@ -293,6 +295,7 @@ public sealed class XRayRenderer
         EventKind.FuelLeak => "FUEL LEAK",
         EventKind.ReactorBreach => "REACTOR BREACH",
         EventKind.ShellStopped => "STOPPED",
+        EventKind.DebrisCloud => $"DEBRIS CLOUD {e.VelocityBefore / 1000f:F1} km/s",
         _ => "",
     };
 }

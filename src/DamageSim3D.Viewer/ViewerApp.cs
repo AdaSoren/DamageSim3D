@@ -369,7 +369,7 @@ public sealed class ViewerApp
             changed |= ImGui.DragFloat("Velocity (m/s)", ref vel, 10f, 100f, 12000f, "%.0f");
             changed |= ImGui.DragFloat("Length (cal)", ref len, 0.1f, 1f, 30f, "%.1f");
             int mat = (int)_proj.Material;
-            changed |= ImGui.Combo("Material", ref mat, new[] { "Steel", "Tungsten" }, 2);
+            changed |= ImGui.Combo("Material", ref mat, new[] { "Steel", "Tungsten", "Aluminium" }, 3);
             float ex = _proj.ExplosiveKg, fs = _proj.FuseSensitivityMm, fd = _proj.FuseDelayM, hp = _proj.HeatPenetrationMm, hs = _proj.HeshPenetrationMm;
             if (_proj.Warhead != WarheadType.AP) changed |= ImGui.DragFloat("Explosive (kg TNT)", ref ex, 0.01f, 0f, 50f, "%.2f");
             if (_proj.Warhead == WarheadType.APHE)
