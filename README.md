@@ -140,6 +140,23 @@ the classic solver.
 
 Formulas, constants, the validation table and the limits are in [docs/hypervelocity.md](docs/hypervelocity.md).
 
+## Caller-supplied materials
+
+Armour plates, bulkheads, modules and tank contents can be given a `MaterialSpec`: a material's density, heat capacity,
+conductivity, melting point, yield and tensile strength, Brinell hardness, reflectivity and elasticity. These are the same fields,
+in the same order, as Pulsar4X's `MaterialProfile`. The engine derives every solver number from them:
+
+- the RHA factor, from a Forrestal penetration law with thermal softening;
+- brittleness, shatter, ricochet and spall;
+- the Hugoniot and melt pressures;
+- fire vulnerability and fuel.
+
+Armour zones can be layered (bumper, gap, main belt).
+
+The six built-in materials are now fixed `MaterialSpec` instances with their original numbers, so ships built from presets give
+byte-identical results and snapshot fingerprints. Formulas, constants, a per-kg comparison (plastic and carbon fibre come out
+worse than steel; ceramic is best but cracks) and the limits are in [docs/materials.md](docs/materials.md).
+
 ## Adaptive gas and fire
 
 - **Coarse blocks:** one per module interior and one per hull space hold O₂, inert gas, fuel and a temperature. They cost nothing until breached.
