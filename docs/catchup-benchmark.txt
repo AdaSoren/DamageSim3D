@@ -1,0 +1,91 @@
+Elapsed-time catch-up and snapshot benchmark
+============================================
+Produced by tests/DamageSim3D.Tests/CatchUpBenchmarkTests.cs:
+  DAMAGESIM_BENCH=1 /usr/bin/dotnet test tests/DamageSim3D.Tests -c Release --filter "FullyQualifiedName~CatchUpBenchmarkTests"
+Release build, .NET 10, one thread (the sim is single-threaded), laptop CPU under `nice -n 10`; wall times vary by
+about +-10 % between runs.
+
+Scenarios (see tests/DamageSim3D.Tests/ElapsedTimeScenarios.cs):
+  <ship> burning    three hits in the first second (HEAT and APHE into a fuel tank, an autocannon round through the
+                    hull); the catch-up starts at t = 1 s with the fire burning, fine blocks and vent plumes live.
+  <ship> burned out the same, already caught up to t = 600 s (fire out, patches merged, slow leaks only).
+  xerxes smoulder   the worst case found: "xerxes burning" caught up to 901 s (tanks leak fuel into the midship space),
+                    then an APHE round at 1001 s lights the spilled fuel; an O2-limited, flickering fire smoulders for
+                    about 7 min in a 1500-cell patch.
+  xerxes pool+leak  400 kg of fuel spilled and lit next to a tank plus a 1 cm hull hole: the fire starves in seconds,
+                    the slow leak runs for more than a day.
+Columns: fine = fixed 20 ms steps, coarse = big coarse steps, fire = big steady-fire steps, idle = rest of the gap
+skipped (nothing can change any more), pending = ticks carried to the next catch-up (less than one big step).
+
+== Catch-up cost (wall clock, one call, Release, 1 thread) ==
+Scenario              Gap  wall ms   fine coarse  fire idle pending  state at end
+xerxes burning        1 h    275.9    966    115     0   no    1290  burning 0, fine blocks 0, active holes 1, burned 0.82 kg
+xerxes burning       24 h    275.6    966    116     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.82 kg
+xerxes burned out     1 h      0.2      0     61     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.82 kg
+xerxes burned out    24 h      0.2      0     61     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.82 kg
+tachi burning         1 h    533.5    967     76     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.81 kg
+tachi burning        24 h    555.4    967     76     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.81 kg
+tachi burned out      1 h      0.0      0     12     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.81 kg
+tachi burned out     24 h      0.0      0     12     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 0.81 kg
+leonidas burning      1 h    250.3    984     70     0   no    3976  burning 0, fine blocks 0, active holes 6, burned 1.05 kg
+leonidas burning     24 h    251.7    984    198     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 1.05 kg
+leonidas burned out   1 h      0.1      0     44     0   no    1158  burning 0, fine blocks 0, active holes 6, burned 1.05 kg
+leonidas burned out  24 h      0.2      0    164     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 1.05 kg
+tynan burning         1 h    302.6    973    146     0   no    2739  burning 0, fine blocks 0, active holes 6, burned 1.80 kg
+tynan burning        24 h    298.5    973    188     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 1.80 kg
+tynan burned out      1 h      0.3      0     84     0   no    4017  burning 0, fine blocks 0, active holes 5, burned 1.80 kg
+tynan burned out     24 h      0.4      0    119     0  yes       0  burning 0, fine blocks 0, active holes 0, burned 1.80 kg
+xerxes smoulder       1 h   2320.9   4214    290    56   no     170  burning 0, fine blocks 0, active holes 8, burned 9.42 kg
+xerxes smoulder      24 h   2314.6   4214    503    56  yes       0  burning 0, fine blocks 0, active holes 0, burned 9.42 kg
+xerxes pool+leak      1 h     36.5    481     43     0   no    3391  burning 0, fine blocks 0, active holes 1, burned 0.37 kg
+xerxes pool+leak     24 h     36.6    481   1054     0   no    2335  burning 0, fine blocks 0, active holes 1, burned 0.37 kg
+== Chopping consistency: one call vs many (differences; 0 = bit-identical) ==
+Scenario             Compare            max |dHP|   dO2 kg dInert kg dFuel kg dVent kg dBurning snapshot
+xerxes burning       1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+xerxes burning       24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+xerxes burned out    1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+xerxes burned out    24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+tachi burning        1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+tachi burning        24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+tachi burned out     1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+tachi burned out     24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+leonidas burning     1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+leonidas burning     24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+leonidas burned out  1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+leonidas burned out  24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+tynan burning        1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+tynan burning        24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+tynan burned out     1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+tynan burned out     24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+xerxes smoulder      1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+xerxes smoulder      24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+xerxes pool+leak     1 h vs 12 x 5 min          0        0         0        0        0        0    equal
+xerxes pool+leak     24 h vs 24 x 1 h           0        0         0        0        0        0    equal
+== Accuracy: catch-up vs plain fixed 20 ms steps over the same simulated time ==
+Scenario               Gap  HP lost (cu/fixed) max |dHP|  burned kg (cu/fixed)   vented kg (cu/fixed)    O2 kg (cu/fixed)  wall ms (cu/fixed)
+xerxes burning        60m     325.1/325.1          0.00       0.82/0.82           1020.1/1019.9          396.2/396.2           272/638      
+xerxes burned out     60m     325.1/325.1          0.00       0.82/0.82           1020.1/1018.8          396.2/396.5             0/215      
+tachi burning         60m     237.5/237.5          0.00       0.81/0.81            408.4/407.4           167.3/167.5           521/616      
+tachi burned out      60m     237.5/237.5          0.00       0.81/0.81            408.4/406.7           167.3/167.6             0/11       
+leonidas burning      60m     137.9/137.9          0.00       1.05/1.05           2499.7/2559.4         1528.7/1514.9          249/519      
+leonidas burned out   60m     137.9/137.9          0.00       1.05/1.05           2695.8/2695.8         1483.4/1483.4            0/206      
+tynan burning         60m     238.5/238.5          0.00       1.80/1.80           1533.7/1554.7          759.0/754.2           297/921      
+tynan burned out      60m     238.5/238.5          0.00       1.80/1.80           1572.2/1572.4          750.2/750.2             0/349      
+xerxes smoulder       30m     433.6/433.6          0.00       9.42/10.35          1408.6/1409.4          307.6/307.5          2307/17220    
+xerxes pool+leak      60m      21.1/21.1           0.00       0.37/0.37             40.2/40.2            622.2/622.2            36/102      
+== Snapshot size vs replay log (Xerxes, one hit every 0.2 s of game time) ==
+Log estimate: 80 B per shot (serialised ShotRequest) + 1 B per Step op if the wrapper ticks every 20 ms of game time.
+ Hits  snap now  snap +1h fine blks holes log shots log +steps  save µs  load µs catch-up 1h ms
+    1     11932      2127      3400    34        80     180080     1629    21755              8
+   10     11330      7186       858   135       800     180890      879     1368             47
+  100    126725     35544      3970   723      8000     188990     8116     6793           2411
+ 1000    116691     78172      3400  1721     80000     269990     9338    11362             41
+
+Snapshot columns: "snap now" = bytes right after the N-th hit (fires and vents live, up to the 4000 fine-block cap);
+"snap +1h" = bytes after a further 1 h catch-up (settled: blocks, holes, module and plate damage only); fine blks and
+holes are the state right after the N-th hit. Snapshot bytes include the 48-byte header; the body is deflate-compressed.
+"log shots" = 80 B x N; "log +steps" adds one 1-byte Step op per 20 ms of game time up to the "+1h" point, as a wrapper
+that ticks Step() and logs it would. Save / load times include fingerprinting the model (the first load also pays JIT).
+The settled snapshot grows with the number of distinct holes (damaged geometry: holes closer than 0.75 m between the
+same two blocks merge), not with the number of hits as such; re-hitting the same spot leaves its size unchanged
+(SnapshotTests.SnapshotSize_DoesNotGrowWithTheNumberOfHits).

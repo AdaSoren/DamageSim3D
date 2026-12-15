@@ -147,8 +147,40 @@ Formulas, constants, the validation table and the limits are in [docs/hyperveloc
 - **Merge back:** settled patches merge back into their coarse block.
 - **Exact bookkeeping:** masses are integers, so split, merge and every transfer are exact. `held + vented + burned` always equals the initial mass, and the tests check this.
 - **Cost:** a typical hit costs 0.15–1 ms per 20 ms step and settles in 20–55 s of simulated time, which is about 0.2–1.5 s of wall time.
+- **No regular tick needed:** `DamageSession.AdvanceTo(gameTimeS)` and `Fire(shot, gameTimeS)` catch a ship up over
+  the elapsed game time in one call.
+  - **What happens:** fires burn on or out, spread and damage modules, and gas vents.
+  - **Long gaps are cheap:** quiet leaks use big coarse steps, steady fires use sampled-rate big steps, and the rest of
+    the gap is skipped once nothing can change.
+  - **Chop-independent:** one 24 h catch-up is bit-identical to 24 hourly ones.
+  - **Cost:** a 1 h or 24 h catch-up of a freshly hit, burning ship costs 0.25–0.55 s; the worst case found, a 7-minute
+    smoulder, costs 2.3 s. See [docs/catchup-benchmark.txt](docs/catchup-benchmark.txt).
 
 Details, assumptions and what was skipped are in [docs/gasfire.md](docs/gasfire.md).
+
+## Damage-state snapshots
+
+`DamageSession.SaveSnapshot()` writes the whole damage state as a compact binary snapshot:
+- module HP and flags
+- per-plate hit counters
+- holes
+- gas / fire blocks, fine cells and plumes
+- the game clock
+
+`DamageSession.TryLoadSnapshot(ship, data, config, out session, out reason)` restores it exactly: a loaded session
+continues bit-identically to the original. The snapshot is the source of truth, so no hit log needs to be kept and
+replayed.
+
+- **Format:** magic `DS3S`, an integer format version, flags, fingerprints of the ship model and gas config, the game
+  time, a checksum, and a deflate-compressed body.
+- **Refusals:** newer versions, corrupted data, the wrong ship and the wrong config are refused with a reason; nothing
+  throws.
+- **Size:** about 2 KB for a ship that was hit and has settled, and 12–130 KB in the middle of a fire. It grows with
+  the damaged geometry (distinct holes), not with the number of hits.
+- **Recent hits:** `HitReplay3D`s for animation are kept in an optional bounded ring buffer (`RecentHits`, default 16,
+  0 = off) that is not part of the snapshot.
+
+Format, contents and versioning are in [docs/snapshots.md](docs/snapshots.md).
 
 ## Performance
 
