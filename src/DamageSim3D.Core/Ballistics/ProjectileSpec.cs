@@ -18,6 +18,8 @@ public enum ProjectileMaterial
 {
     Steel,
     Tungsten,
+    /// <summary>Aluminium (≈2700 kg/m³): the standard projectile of hypervelocity / Whipple shield tests.</summary>
+    Aluminium,
 }
 
 /// <summary>Everything the solver needs to know about one round. Units: mm, kg, m/s, m.</summary>
@@ -35,14 +37,29 @@ public sealed record ProjectileSpec(
     float HeatPenetrationMm = 0f,
     float HeshPenetrationMm = 0f)
 {
-    public float DensityKgM3 => Material == ProjectileMaterial.Tungsten ? 17500f : 7850f;
+    public float DensityKgM3 => Material switch
+    {
+        ProjectileMaterial.Tungsten => 17500f,
+        ProjectileMaterial.Aluminium => 2700f,
+        _ => 7850f,
+    };
     public float LengthMm => CalibreMm * LengthCalibres;
 
     /// <summary>De Marre K (lower = better penetrator).</summary>
-    public float DeMarreK => Material == ProjectileMaterial.Tungsten ? 1900f : 2400f;
+    public float DeMarreK => Material switch
+    {
+        ProjectileMaterial.Tungsten => 1900f,
+        ProjectileMaterial.Aluminium => 3000f, // soft, light penetrator (game estimate)
+        _ => 2400f,
+    };
 
     /// <summary>Above this impact speed a non-penetrating round shatters instead of stopping intact.</summary>
-    public float ShatterVelocityMs => Material == ProjectileMaterial.Tungsten ? 2200f : 950f;
+    public float ShatterVelocityMs => Material switch
+    {
+        ProjectileMaterial.Tungsten => 2200f,
+        ProjectileMaterial.Aluminium => 700f,
+        _ => 950f,
+    };
 
     /// <summary>Impact angle (from plate normal) below which the round never ricochets / above which it always does.</summary>
     public (float MinDeg, float MaxDeg) RicochetWindow => Warhead switch
