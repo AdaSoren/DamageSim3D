@@ -1,0 +1,16 @@
+Colony assessment cost, medium preset (500 m blocks), 6 threads, Release, /usr/bin/dotnet (.NET 10), laptop, 2026-12-15.
+Opt-in test: DAMAGESIM_BENCH=1 dotnet test -c Release --filter FullyQualifiedName~ColonyBenchmarkTests
+Runs alternate between no colonies and 20 colonies (ColonyPresets.Spread(20): 1 km to 3,000 km).
+
+run 1,  0 colonies: total 11.64 s (dynamic 10.63, finish 0.65); colony assessment 0.00 ms; state FFF8F06B7C333356
+run 1, 20 colonies: total 10.40 s (dynamic 9.64, finish 0.58); colony assessment 10.05 ms; state FFF8F06B7C333356
+run 2,  0 colonies: total 10.66 s (dynamic 9.92, finish 0.55); colony assessment 0.00 ms; state FFF8F06B7C333356
+run 2, 20 colonies: total 10.87 s (dynamic 10.14, finish 0.56); colony assessment 1.38 ms; state FFF8F06B7C333356
+run 3,  0 colonies: total 10.41 s (dynamic 9.67, finish 0.56); colony assessment 0.00 ms; state FFF8F06B7C333356
+run 3, 20 colonies: total 10.68 s (dynamic 9.95, finish 0.55); colony assessment 1.30 ms; state FFF8F06B7C333356
+1,000 colonies against the finished medium run (crater and ejecta fit included): 14.63 ms
+
+Mean total: 10.90 s without colonies, 10.65 s with 20 colonies (run-to-run noise is about 1 s).
+The first assessment in the process (run 1) includes about 9 ms of JIT; later ones cost 1.3 ms, mostly the ejecta-law fit
+over about 300,000 landed parcels. Same state hash with and without colonies.
+Closed-form test (ColonyDamageTests.Evaluation_IsDeterministic_AndCheap_ForAThousandColonies): 1,000 colonies in 19-20 ms.

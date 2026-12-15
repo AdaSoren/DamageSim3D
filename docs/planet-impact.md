@@ -37,6 +37,9 @@ Pictures for the other presets: [coarse](planet-impact-coarse.png), [fine](plane
   hashes of the complete state.
 - **Options:** `--threads N` (capped at 6), `--angle 45` (degrees from horizontal), `--slope 12` (settle slope),
   `--simtime S`, `--print S`, and `--set Field=Value` for any `PlanetConfig` field (repeatable).
+- **Colonies:** `--colonies sample` (eight demo colonies from inside the crater to 2,500 km away) or
+  `--colonies file.json` assesses colonies after the run, prints a table per colony and, with `--planet-screenshot3d`, marks
+  them on the settled cut-away and the whole-Earth view (see [Colonies](#colonies)).
 - **Test:** the medium preset runs as an opt-in test with `DAMAGESIM_BENCH=1 /usr/bin/dotnet test -c Release`. It is
   skipped by default.
 
@@ -294,6 +297,226 @@ The depth is nearly final by 10 s; the crater keeps widening slowly until about 
   crater 10 km across.
 - **Water in the breccia.** After the settle, thin water-bearing layers stay trapped under the slumped rock
   (water-saturated breccia).
+
+## Colonies
+
+![Colonies near the crater, after settling](planet-colonies-3d.png)
+
+![Colonies around the impact point](planet-colonies-earth.png)
+
+*Medium preset with the eight sample colonies (`--colonies sample --planet-screenshot3d`). Top: the settled cut-away with a
+pin per colony in view (footprint ring on the surface, numbered head). Bottom: numbered dots on the globe (those under the
+impact marker are left out) and, on the right, a north-up map of all colonies on a log distance scale with rings for the
+crater, 6 psi airblast, third-degree burns and 1 psi. The key under each picture lists every colony. Colours: green intact,
+yellow light damage, orange heavy damage, red destroyed.*
+
+A planet run can assess colonies after the impact. Colonies never change the simulation: with no colonies (the default)
+nothing is evaluated and the run is bit for bit the same as before. With colonies, `Finish()` fills
+`PlanetImpactSim.ColonyReports`, one report per colony.
+
+Code: `src/DamageSim3D.Core/Planet/Colonies/` (`ColonyModel.cs`, `ImpactEffects.cs`, `ColonyDamage.cs`) and
+`PlanetImpactSim.Colonies.cs`. The 3D markers are in `PlanetRender3D.Colonies.cs`.
+
+### Using it
+
+```csharp
+var cfg = PlanetConfig.Preset("medium");
+cfg.Colonies = ColonyPresets.Sample();               // or your own List<ColonySite>
+cfg.ImpactLatitudeDeg = 0; cfg.ImpactLongitudeDeg = 0;
+var sim = new PlanetImpactSim(cfg);
+while (sim.Step()) { }
+sim.Finish();
+foreach (var r in sim.ColonyReports) Console.WriteLine($"{r.Name}: {r.CasualtyFraction:P1} killed, cause {r.MainCause}");
+```
+
+- `sim.EvaluateColonies(list)` assesses any other list against the same run.
+- `ColonyDamageModel.Evaluate(ColonyImpactContext.ClosedForm(impactor), list)` assesses colonies without a simulation, using
+  Collins crater scaling and the Collins ejecta law.
+- `new ImpactEffects(impactor).Radii()` gives the airblast, thermal, seismic and ejecta radii of an impactor on their own.
+- Viewer: `--planet --colonies sample|file.json`. JSON format (either full colonies or a preset placed by distance and bearing):
+
+```json
+{ "impactLatitudeDeg": 0, "impactLongitudeDeg": 0,
+  "colonies": [
+    { "name": "Harbour", "preset": "colony", "distanceKm": 40, "bearingDeg": 330 },
+    { "name": "Camp", "latitudeDeg": 1.2, "longitudeDeg": 0.4, "footprintRadiusM": 300, "population": 900,
+      "structures": [ { "kind": "habitat", "count": 8, "hardness": "Light", "occupancy": 1 },
+                      { "kind": "mine", "count": 1, "hardness": "Heavy", "burialDepthM": 200 } ] } ] }
+```
+
+Presets: `outpost` (2,000 people, 400 m footprint, light modules and a 270 m deep mine), `colony` (250,000 people, 2 km,
+including buried shelters 20 m down) and `large` (5 million people, 8 km, towers, shelters 30 m down and a hardened command
+bunker 100 m down).
+
+### Data model and the Pulsar4X colony
+
+The model mirrors what Pulsar4X knows about a colony, without referencing Pulsar4X. A Pulsar4X colony's installations are laid
+out by `ColonyLayoutBuilder` into one `ColonyLot` per installed design; `ColonyStructure` is one lot.
+
+| DamageSim3D | Pulsar4X source | notes |
+|---|---|---|
+| `ColonySite.Name` | the colony entity's `NameDB` | |
+| `ColonySite.Population` | sum of `ColonyInfoDB.Population` (species → count) | species are not told apart |
+| `ColonySite.LatitudeDeg`, `LongitudeDeg` | none | Pulsar4X colonies have no position on their body; the wrapper has to choose one |
+| `ColonySite.FootprintRadiusM` | `ColonyLayout.LengthM × WidthM` | radius of the same area: √(L·W/π) |
+| `ColonySite.OutdoorFraction` | none | share of people outdoors; default 5 % |
+| `ColonyStructure.Kind` | `ColonyLot.Kind` (the shape's `ShapeSite.Kind`, else `FacilityFootprints.KindOf`) | "habitat", "mine", "industry", "power", ... |
+| `ColonyStructure.Count` | `ColonyLot.Count` | installations of the design |
+| `ColonyStructure.HeightM` | `FacilityFootprint.HeightM` (`ShapeSite.HeightM`) | information only |
+| `ColonyStructure.FootprintM2` | `FacilityFootprint.AreaM2` | information only |
+| `ColonyStructure.UnitMassKg` | `ComponentDesign.MassPerUnit` (`ColonyLotView.UnitMassKg`) | information only |
+| `ColonyStructure.BurialDepthM` | `FacilityElevation`: pieces and cuts below Y = 0 | a zone rise's `Base` × the site height; the base mod's mine shaft goes to −6 × 45 m = −270 m, which the presets use |
+| `ColonyStructure.Hardness` | none | to be chosen from the kind or from the zone materials (`ColonyZoneView.Materials`): steel and concrete → Heavy |
+| `ColonyStructure.Occupancy` | none | share of the people inside; for example from the habitats' population support |
+| `ColonyStructure.BlastStrengthPa` | none | optional override of the class's blast strength |
+
+Pulsar4X fields that are ignored: `OperationalCount` (damaged or switched-off installations count like working ones), the
+lot positions inside the layout and the side cut (structures are spread evenly over the footprint), the zones, their
+materials and mass shares, the ground under the colony (`ColonySceneBuilder` regolith and rock), the hex map
+(`ColonyHexMapDB`), stockpiles (`ComponentStockpile`, `OrdinanceStockpile`, `FighterStockpile`), workforce, life support,
+bonuses and the body's own gravity and air (the formulas use the Earth's).
+
+### How the damage is worked out
+
+Everything uses the run's own impactor (`ImpactorMassKg`, `ImpactorRadiusM`, `ImpactSpeed`, `ImpactAngleDeg`; the density is
+mass over volume, 2,865 kg/m³ for the reference asteroid). Entry losses in the air are ignored (Collins' drag formula gives
+under 1 % speed loss for a 1 km stony body). Distances are along the surface (great circle) from the impact point. All
+constants are in `ImpactEffectConstants`.
+
+1. **Crater and collapsed rim.** Everything inside the simulation's crater (the larger of the transient and the final
+   radius: 5.0 km for the medium preset) is destroyed, and the share destroyed falls linearly to 0 across a rim zone out to
+   1.25 × that radius (the collapsed rim and overturned flap). Burial does not help. Without a simulation the crater comes
+   from Collins scaling on rock: D_tc = 1.161 (ρi/ρt)^⅓ L^0.78 v^0.44 g^−0.22 sin^⅓θ, final D = 1.17 D_tc^1.13 / D_c^0.13
+   (D_c = 3.2 km).
+2. **Ejecta deposit.** Thickness t = A / r³ (the power law of McGetchin et al. 1973 as used by Collins: A = D_tc⁴ / 112). With
+   a simulation, A is fitted to the simulation's own ejecta: V = the solid volume (crust, sediment, mantle, impactor; not
+   water) the run landed or has in flight beyond the transient crater radius R, and A = V R / 2π, so the law holds exactly
+   that volume outside R. For the medium preset V = 3.8 km³ and A = 2.7e12 m⁴, about 21 × less than Collins' land-target
+   value (5.9e13 m⁴): most of what the ocean impact throws out is sea water. Inside R the rim thickness is used. Thick
+   deposits stand for roof collapse, burial and the heavy ballistic blocks that fall near the crater. Buried structures need
+   (1 + depth / 2 m) times as much.
+3. **Airblast.** Collins' surface-burst fit: p = (p_x r_x / 4 r₁)(1 + 3 (r_x / r₁)^1.3) with p_x = 75 kPa, r_x = 290 m and
+   r₁ = r / E_kt^⅓ (E in kt of TNT), and the peak wind u = (5p / 7P₀) c₀ / √(1 + 6p / 7P₀). Each hardness class has the
+   overpressure that destroys half of it (table below). Buried structures need (1 + depth / 2 m) times as much.
+4. **Thermal radiation.** Fireball radius R_f = 0.002 E^⅓, luminous efficiency η = 3e-3, exposure φ = f η E / (2π r²),
+   where f is the share of the fireball above the horizon on the curved Earth: h = (1 − cos(r / R_E)) R_E,
+   δ = arccos(h / R_f), f = (2/π)(δ − (h/R_f) sin δ). Beyond about 391 km the whole fireball is below the horizon and nothing
+   arrives. Thresholds are given for 1 Mt and scale as E_Mt^⅙ (× 6.1 for the reference impact). Ignited structures lose
+   80 % (spreading fires and fire storms are not modelled). Anything under 0.3 m of cover is spared.
+5. **Seismic shaking.** Magnitude M = 0.67 log₁₀ E − 5.87 (7.76 for the reference impact). Effective magnitude at distance:
+   M − 0.0238 r_km below 60 km, M − 0.0048 r_km − 1.1644 from 60 to 700 km, and M − 1.66 log₁₀ Δ° − c beyond (see the note on
+   c below). The effective magnitude becomes a Modified Mercalli intensity through Collins' magnitude/intensity table
+   (piecewise linear through the middle of each row), and each class has the intensity that destroys half of it. Burial does
+   not help.
+
+Each mechanism gives, per structure class, a share destroyed through a fragility curve: 1 / (1 + (x₅₀ / x)^4.8) for
+overpressure, heat and ejecta (about a log-normal with β = 0.35), and 1 / (1 + exp(−(I − I₅₀) / 0.45)) for the Mercalli
+intensity. "Damaged" uses a third of the destroying level (2 intensity units lower for shaking; for surface structures the
+airblast damage level is at most 6.9 kPa, where windows break).
+
+| class | airblast, half destroyed | heat, half burnt (1 Mt value; × 6.1 here) | ejecta, half destroyed | Mercalli, half destroyed |
+|---|---|---|---|---|
+| Light (prefab, domes, light frame) | 24 kPa (3.5 psi) | 6.7e5 J/m² (plywood flames) | 0.15 m | 9.8 |
+| Medium (wall-bearing, halls) | 41 kPa (6 psi) | 1.3e6 J/m² | 0.5 m | 9.5 |
+| Heavy (reinforced concrete, steel frame) | 140 kPa (20 psi) | 2.7e6 J/m² | 1.5 m | 10.5 |
+| Hardened (bunkers) | 700 kPa (100 psi) | does not burn | 4 m | 11.3 |
+
+The airblast levels follow Glasstone & Dolan style damage levels (windows at 1 psi, houses collapsing at 3–5 psi,
+reinforced concrete at 10–20 psi and more); the rest are this project's choices, not from the paper.
+
+**Combining.** Each colony is sampled at 19 fixed points spread evenly over its footprint (a sunflower pattern, no random
+numbers); structures and people are spread evenly too. At each point the mechanisms act as independent hazards: a structure
+survives only if it survives all five. The share of people killed: people inside a structure die with the mechanism's
+lethality times the share that mechanism destroys (crater 1.0, ejecta 0.6, airblast 0.5, heat 0.3, shaking 0.2), combined
+over mechanisms the same way; people outdoors are treated like a light structure for blast and ejecta, and half of those
+with third-degree burns die. People are spread over the structures by `Occupancy` (or by count when no structure has one).
+
+**Outputs** (`ColonyDamageReport`): structures destroyed and damaged (shares, by count), casualties (share and number), the
+main cause, a level (intact, light, heavy, destroyed), per structure kind the share destroyed in total and by each mechanism
+alone, per mechanism its share of the destroyed structures and of the casualties (the combined totals are split in
+proportion to each mechanism's hazard −ln(1 − p)), and what arrives at the colony centre (crater share, ejecta thickness,
+overpressure, wind, heat, fireball share above the horizon, effective magnitude, Mercalli intensity, seismic arrival time).
+The main cause is the mechanism with the largest share of the casualties (or of the destroyed structures if almost nobody
+died). The level is "destroyed" at 90 % of structures or people lost, "heavy" at 25 %, and "light" at 2 % of structures
+destroyed, 25 % damaged or 0.1 % of people killed.
+
+### Results for the sample colonies (medium preset)
+
+| colony | km | people | structures destroyed | killed | main cause | overpressure | heat | Mercalli | ejecta |
+|---|---|---|---|---|---|---|---|---|---|
+| Crater Outpost | 2.5 | 2,000 | 100 % | 100 % | crater | 327 MPa | 717 MJ/m² | 10.8 | 30 m |
+| Rim Station | 8 | 2,000 | 98.7 % | 80.7 % | ejecta | 22.7 MPa | 717 MJ/m² | 10.6 | 5.4 m |
+| Ridge Mine | 12.5 | 2,000 | 95.1 % | 75.9 % | ejecta | 8.2 MPa | 662 MJ/m² | 10.5 | 1.4 m |
+| Harbour | 40 | 250,000 | 93.4 % | 56.5 % | airblast | 605 kPa | 64 MJ/m² | 9.8 | 4 cm |
+| New Kiruna | 120 | 250,000 | 82.7 % | 39.7 % | airblast | 61 kPa | 6.3 MJ/m² | 8.5 | 1.6 mm |
+| Capital | 300 | 5,000,000 | 0.8 % (91 % damaged) | 0.2 % | airblast | 12 kPa | 0.34 MJ/m² | 7.2 | 0.1 mm |
+| Far Plains | 800 | 250,000 | 0 % (2 % damaged) | 0 % | none | 3.1 kPa | 0 | 4.1 | |
+| Far Reach | 2,500 | 5,000,000 | 0 % | 0 % | none | 0.85 kPa | 0 | 3.1 | |
+
+Buried structures make the difference near the crater: at Ridge Mine (12.5 km) every surface structure is gone but half of
+the 270 m deep mine survives; at Harbour (40 km) 18 % of the shelters 20 m down are lost against 100 % of the surface
+buildings. The heat outdoors kills to about 170 km.
+
+### Radii for the reference asteroid (Collins et al. 2005 formulas)
+
+1.5e12 kg, 500 m radius (2,865 kg/m³), 17.01 km/s, 45°: E = 2.17e20 J = 51,865 Mt. These are checked by
+`ColonyDamageTests.ImpactEffects_ReferenceAsteroid_MatchCollinsEquations` against values worked out separately from the same
+equations (tolerance 1 %):
+
+| quantity | value |
+|---|---|
+| fireball radius / time of maximum radiation | 12.0 km / 0.71 s |
+| fireball entirely below the horizon beyond | 391 km |
+| seismic magnitude | 7.76 |
+| overpressure at 100 km / 300 km | 87.6 kPa / 12.1 kPa |
+| windows break (6.9 kPa) | 437 km |
+| light / medium / heavy structures half destroyed by airblast | 199 / 148 / 79 km |
+| heat at 100 km | 9.5 MJ/m² |
+| clothing ignites / plywood flames | 122 / 145 km |
+| third- / second-degree burns | 174 / 209 km |
+| Mercalli IX / VII | 71 / 331 km |
+| transient / final crater on rock (no water) | 10.4 / 14.2 km across |
+| ejecta 1 m / 10 cm thick (Collins law, rock target) | 47 / 102 km |
+
+Airblast, heat and shaking depend only on the energy, so they are the same at 45° and 90°. Note the simulated crater is in
+the sea floor under 4 km of water; Collins' water-layer formula would slow a 1 km body to 1.5 % of its speed (vertical) or 0.3 % (45°)
+before it reaches a 4 km deep floor, which is not what the 3D simulation shows, so the simulated crater is used whenever there is one.
+
+**Checked against the paper?** The formulas are written from the published equations of Collins et al. (2005) as the author
+knows them; the paper could not be opened while this was written. The forms and coefficients of the fireball, thermal
+exposure, horizon, airblast, wind, seismic magnitude, effective magnitude below 700 km, crater scaling and ejecta law are
+standard and believed right. Two items are less certain and should be compared with the paper:
+
+- the far-field seismic constant (beyond 700 km). The author recalls 6.399, which would make the effective magnitude drop by
+  about 3 at 700 km; the code uses the value that makes the curve continuous there (3.20). Only colonies beyond 700 km see
+  it, and they are at Mercalli V or less either way.
+- the rows of the magnitude/Mercalli table and the 1 Mt thermal thresholds (taken as the usual Glasstone & Dolan values:
+  first-, second- and third-degree burns at 1.3e5, 2.5e5 and 4.2e5 J/m², plywood 6.7e5, clothing 1.0e6).
+
+### Cost and determinism
+
+- **Per colony:** about 15–20 µs (19 sample points, five mechanisms, every structure kind). 1,000 colonies take 19 ms in the
+  closed-form test and 15 ms against the finished medium run.
+- **Per run:** the fit of the ejecta law reads every landed parcel once (about 300,000): about 1.3 ms. The first assessment in
+  a process takes about 10 ms more (JIT).
+- **Medium preset, 0 against 20 colonies,** three runs each, alternating: 10.90 s and 10.65 s on average (the difference is
+  noise), with the same state hash. See [colony-benchmark.txt](colony-benchmark.txt).
+- **Deterministic:** no random numbers; fixed sample points; plain double arithmetic in a fixed order. The reports are bit
+  for bit the same when evaluated twice, and at 1 and 2 threads (tests).
+
+### What is not modelled
+
+- The colonies stand on land at sea level wherever they are put. The simulated planet is a global ocean, but the water does
+  not shield them, and there is **no tsunami** or ocean-impact flooding.
+- **Fire storms, spreading and secondary fires** (ignited structures lose a fixed 80 %).
+- **Warning, evacuation and sheltering** beyond what the burial depths and the outdoor share say.
+- **Knock-on effects:** infrastructure, power, water, food, logistics, medical care, later deaths from injuries.
+- **The atmosphere beyond the Collins fits:** no entry breakup or airburst, no weather, no blast focusing by terrain.
+- **Long-term effects:** climate, dust, ozone, impact winter.
+- **Real construction detail:** four hardness classes stand for every building; Pulsar4X zone materials and shapes are not
+  used. Ejecta blocks are not tracked one by one near the colony; the thickness law stands for them.
+- **Oblique impacts:** the effects are taken as circular around the impact point; the simulated crater is measured there
+  (the downrange offset of an oblique impact is not tracked).
 
 ## Comparison with the Pulsar4X version
 
