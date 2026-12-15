@@ -5,6 +5,7 @@ using Xunit.Abstractions;
 namespace DamageSim3D.Tests;
 
 /// <summary>Elapsed-time catch-up: no regular tick, the ship is brought up to date when it is next looked at.</summary>
+[Collection(HeavySimCollection.Name)]
 public class ElapsedTimeTests(ITestOutputHelper output)
 {
     private static void AssertSameState(DamageSession a, DamageSession b)

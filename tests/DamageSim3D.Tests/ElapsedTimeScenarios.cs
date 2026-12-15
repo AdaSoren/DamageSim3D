@@ -5,6 +5,16 @@ using DamageSim3D.Core.Model;
 
 namespace DamageSim3D.Tests;
 
+/// <summary>
+/// The elapsed-time and snapshot tests are CPU-heavy (several seconds of fixed steps each); they run after the parallel
+/// tests, on their own, so they do not distort timing-sensitive tests such as <see cref="PerformanceTests"/>.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class HeavySimCollection
+{
+    public const string Name = "Heavy gas/fire simulations";
+}
+
 /// <summary>Damaged-ship scenarios shared by the elapsed-time, snapshot and benchmark tests.</summary>
 internal static class ElapsedTimeScenarios
 {

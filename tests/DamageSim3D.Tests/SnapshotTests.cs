@@ -7,6 +7,7 @@ using Xunit.Abstractions;
 namespace DamageSim3D.Tests;
 
 /// <summary>Compact damage-state snapshots: exact round trip, deterministic continuation, clear refusal of bad data.</summary>
+[Collection(HeavySimCollection.Name)]
 public class SnapshotTests(ITestOutputHelper output)
 {
     private static DamageSession Load(ShipModel ship, byte[] data, GasFireConfig? cfg = null)
