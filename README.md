@@ -153,17 +153,21 @@ in the same order, as Pulsar4X's `MaterialProfile`. The engine derives every sol
 
 Armour zones can be layered (bumper, gap, main belt).
 
-The six built-in materials are now fixed `MaterialSpec` instances with their original numbers, so ships built from presets give
-byte-identical results and snapshot fingerprints. Formulas, constants, a per-kg comparison (plastic and carbon fibre come out
-worse than steel; ceramic is best but cracks) and the limits are in [docs/materials.md](docs/materials.md).
+**DamageSim3D.Core ships no materials.** It has no built-in presets, no embedded materials file and no default database.
+Every material comes from the caller: a ship's material table (`ShipSpec.Materials`), specs on zones, layers, modules and
+rounds, or a `MaterialDatabase` the caller loads. `MaterialDatabase.Empty` plus the ship's own table is enough to build and run
+a ship. The default bulkhead and projectile materials are settings too (`MaterialDatabase.WithDefaultKeys`, or a file's
+`"defaults"` object); when one is needed and missing, `MaterialDefaultMissingException` says what to set.
 
-Material numbers come from a moddable data file, `materials.json`. It is embedded and also copied to `Data/` beside the
-binaries, and it holds the original preset tables. Where the file has an entry, the entry wins. Materials without one are
-derived from their profile, and every such fallback is logged (`ShipModel.MaterialReport`, a log sink, and the viewer's
-`--materials-report`). Mods overlay more files per entry and per field (`MaterialDatabase.LoadWithMods(folder)`). A
-`ShipSpec` can carry a material table (`Materials`), and zones, armour layers, modules, contents, bulkheads and projectiles can
-name materials by key. `DamageSession.Create(spec, database)` builds and resolves everything. See "Materials file", "Projectile
-materials" and "Filling a ship from an external builder" in [docs/materials.md](docs/materials.md).
+The standalone viewer, the sample ships and the tests use a **sample materials file**,
+`src/DamageSim3D.Viewer/Data/materials.json` (copied beside the viewer as `Data/materials.json`). Its numbers are exactly the
+tables Core used to carry, so the sample ships give byte-identical results and snapshot fingerprints. The legacy enums
+(`ArmourMaterial`, `ProjectileMaterial`) are only keys into it. Where a file has an entry, the entry wins. Materials without one
+are derived from their profile, and every such fallback is logged (`ShipModel.MaterialReport`, a log sink, and the viewer's
+`--materials-report`). Mods overlay more files per entry and per field (`MaterialDatabase.LoadWithMods(baseFile, folder)`).
+`DamageSession.Create(spec, database)` builds and resolves everything. Formulas, constants, a per-kg comparison, the API
+changes and the limits are in [docs/materials.md](docs/materials.md) ("Core ships no materials", "Materials file", "Projectile
+materials", "Filling a ship from an external builder").
 
 ## Adaptive gas and fire
 

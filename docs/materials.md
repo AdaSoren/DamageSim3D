@@ -5,14 +5,153 @@ DamageSim3D used to know six armour materials (`ArmourMaterial`: RHA, stainless 
 change it had to squash every material onto one of the six. As a result plastic and carbon fibre both became "Composite", which
 made them 6 to 8 times better than RHA per kg.
 
-Now the caller can hand in the material itself as a `MaterialSpec`. The engine works out every number its solvers need from
-the material's physical properties. The six presets still exist, as fixed `MaterialSpec` instances. A ship built only from
-presets gives exactly the results it always did, byte for byte. Its snapshot fingerprint is also unchanged.
+Now the caller hands in the material itself as a `MaterialSpec`, and the engine works out every number its solvers need from the
+material's physical properties, unless a materials file entry gives them.
 
-The numbers themselves live in a moddable data file, `materials.json` (see "Materials file" below). Where the file has an
-entry for a material, the entry wins. The derivation described here is the fallback for materials without one, field by field,
-and every fallback is logged. A ship definition can carry its own material table, and every zone, armour layer, module,
-contents block, bulkhead and projectile can refer to a material by key (see "Filling a ship from an external builder").
+**DamageSim3D.Core ships no materials** (see "Core ships no materials" below). The six old materials and the three old rounds
+live in the viewer's sample file, `src/DamageSim3D.Viewer/Data/materials.json`, with exactly their old numbers. A sample ship
+built with that file gives exactly the results it always did, byte for byte, and its snapshot fingerprint is unchanged.
+
+Where a file has an entry for a material, the entry wins. The derivation described here is the fallback for materials without
+one, field by field, and every fallback is logged. A ship definition can carry its own material table, and every zone, armour
+layer, module, contents block, bulkhead and projectile can refer to a material by key (see "Filling a ship from an external
+builder").
+
+## Core ships no materials
+
+- **No built-in materials in Core.** There are no preset `MaterialSpec` instances, no hand-tuned solver tables (RHA factors,
+  hypervelocity rows, projectile rows), no embedded materials file and no default database. Everything goes through the
+  profile formulas (`MaterialSpec.FromProfile` plus the init extras: Young's modulus, fracture strain, latent heats, boiling
+  point, Hugoniot C0 / s, combustion values) unless a database entry gives a number.
+- **Material class and armour numbers** come from the profile (`MaterialDerivation.ClassOf`: polymer below 800 K, ceramic from
+  HB 700 or a brittle high-melting profile, else metal), unless a file entry gives `armour.class` or the armour fields. Nothing
+  depends on which instance or key a material is.
+- **The one reference left in Core is RHA as a unit.** The RHA factor means "mm of RHA per mm", so the derivation needs the
+  reference RHA profile (`MaterialConstants.RhaReference`), and debris-fragment penetration is reported in mm of RHA through
+  `MaterialConstants.RhaReferenceShock`. Neither is ever used as the material of a plate, module or round.
+
+### Sample data (viewer, sample ships, tests)
+
+- **File:** `src/DamageSim3D.Viewer/Data/materials.json`, copied beside the viewer binary as `Data/materials.json`. The test
+  project links the same file into its output (`Data/materials.json`) and loads it in `SampleMaterials`.
+- **Content:** the six old armour materials (`rha`, `stainless-steel`, `aluminium`, `titanium`, `composite`,
+  `structural-steel`, with aliases `steel`, `iron`, `aluminum`) and the three old rounds (`steel` = the structural-steel entry,
+  `tungsten`, `aluminium`), with exactly the numbers Core used to carry, plus
+  `"defaults": { "bulkhead": "structural-steel", "projectile": "steel" }`.
+- **Viewer:** loads it explicitly at start-up (`SampleData.Materials` in `Program.cs`). `--materials <file|folder>` overlays
+  more files on it, and `--materials-report` prints which entry each material used.
+- **Sample ships** (`ShipPresets`) still name their armour with `ArmourMaterial` values and set no bulkhead material, so they
+  need the sample file (or any database with those keys and a default bulkhead key).
+
+### Legacy enums are keys
+
+`ArmourMaterial` and `ProjectileMaterial` stay as a convenience for the sample ships and tests. Each value is only a material key
+(`LegacyMaterialKeys.KeyOf`): `rha`, `stainless-steel`, `aluminium`, `titanium`, `composite`, `structural-steel`; rounds `steel`,
+`tungsten`, `aluminium`. The key is looked up like any other: the ship's table first, then the database. Neither has it:
+`MaterialKeyNotFoundException`, with `Where` naming the enum, for example `zone Bow (ArmourMaterial.StainlessSteel)` or
+`projectile Railgun AP (ProjectileMaterial.Tungsten)`. `ArmourMaterial.Custom` (255) labels plates and zones whose material is
+a caller spec.
+
+### What a caller (for example the Pulsar4X wrapper) supplies
+
+With `MaterialDatabase.Empty`, a ship needs:
+
+- a material for every armour zone or layer (a spec, or a key in `ShipSpec.Materials`);
+- a bulkhead material: `ShipSpec.BulkheadMaterialKey` or `BulkheadSpec` (or a database default key);
+- materials for modules and contents where wanted (optional: a module without one uses the plain module values, factor 1);
+- for every round fired: `ProjectileSpec.MaterialKey` or `CustomMaterial` (or a database default key).
+
+A database (`MaterialDatabase.Load`, `Parse`, `LoadDirectory`, `Overlay`) adds entries with hand-set numbers and can name the
+defaults. The test `NoBuiltInMaterialsTests.EmptyDatabase_AndTheShipsOwnTable_RunEndToEnd` builds a ship this way and runs
+layout, a kinetic hit, a hypervelocity hit, a fire with catch-up and a snapshot round trip.
+
+### Default keys
+
+| Setting | Code | File | Used when |
+|---|---|---|---|
+| `MaterialDatabase.DefaultBulkheadKey` | `db.WithDefaultKeys(bulkheadKey, projectileKey)` | `"defaults": { "bulkhead": "key" }` | a ship sets none of `BulkheadMaterialKey`, `BulkheadSpec`, `BulkheadMaterial` |
+| `MaterialDatabase.DefaultProjectileKey` | the same | `"defaults": { "projectile": "key" }` | a round sets none of `CustomMaterial`, `MaterialKey`, `Material` |
+
+The key is resolved like any key (ship table, then database). `Empty` has no defaults. `Overlay` keeps the earlier file's
+default unless the later file sets one. `WithDefaultKeys(null, ...)` clears one. A non-string default in a file is a
+`MaterialFileException` with field `defaults.bulkhead` / `defaults.projectile`.
+
+### Exceptions when something is missing
+
+| Missing | Exception | Message pattern |
+|---|---|---|
+| bulkhead material and no default | `MaterialDefaultMissingException` (`InvalidOperationException`), `Setting` = `"bulkhead"`, `Where` = `"bulkheads"` | `Ship '<id>' sets no bulkhead material (BulkheadMaterialKey, BulkheadSpec and BulkheadMaterial are all unset) and the materials database (<files or "no entries">) sets no default bulkhead material. Set ShipSpec.BulkheadMaterialKey ... or BulkheadSpec, or a database default: MaterialDatabase.WithDefaultKeys(bulkheadKey: "...", ...) or "defaults": { "bulkhead": "..." } in a materials file.` |
+| round material and no default | the same type, `Setting` = `"projectile"`, `Where` = `"projectile <name>"` | `Projectile '<name>' names no material (CustomMaterial, MaterialKey and Material are all unset) and the materials database (...) sets no default projectile material. Give the round a MaterialKey or CustomMaterial, or set a default: MaterialDatabase.WithDefaultKeys(projectileKey: "...") or "defaults": { "projectile": "..." } in a materials file.` |
+| a key (or an enum's key) nobody knows | `MaterialKeyNotFoundException` (`KeyNotFoundException`), `Key`, `Where` | `Unknown material key '<key>' (<where>): it is not in the ship's material table (<keys>) and the materials database (<files>) has no entry for it. Add it to ShipSpec.Materials or to a materials file.` |
+| a material property of an unresolved round (`DeMarreK`, `PenetrationAt`, `MaterialData`, ...) | `InvalidOperationException` | `Projectile '<name>' has no resolved material (...). Fire it at a ship (the ship resolves it) or resolve it with MaterialDatabase.Resolve(projectile, table) first.` |
+| a hand-made `Plate` without `CustomMaterial` | `InvalidOperationException` | `Plate <i> ('<name>') has no material: build plates with ShipLayout3DBuilder.MakePlate ...` |
+
+### Fingerprints of sample-data ships
+
+Plates are now always built with their material in `Plate.CustomMaterial`. To keep old snapshots and shot logs valid,
+`LegacyFingerprints` holds a 64-bit hash of the numbers of each old built-in table (taken from main 23d2fcf; no material
+numbers). A plate whose resolved material hashes to one of them (key, profile and every solver number) gets that enum as
+`Plate.Material` and `Plate.LegacyFingerprint = true`, and `DamageSnapshot.ModelFingerprint` hashes it as before (the enum
+only). A round whose solver numbers match an old row logs `HitReplay3D.ProjectileMaterialHash` = 0, as before. Any other numbers
+(a mod, a different profile) get the full material hash, so such snapshots are refused as before. The check never picks physics.
+`MaterialRegressionReferenceTests` and `LegacyRegressionTests` (hashes recorded on main) pass unchanged with the sample file.
+
+### API changes (breaking)
+
+Removed:
+
+- `MaterialSpec.Rha`, `StainlessSteel`, `Aluminium`, `Titanium`, `Composite`, `StructuralSteel`; `MaterialSpec.FromPreset(ArmourMaterial)`;
+  `MaterialSpec.Presets`; `MaterialSpec.BuiltInPreset`; `MaterialSpec.IsBuiltIn`; `MaterialSpec.NearestPreset`.
+- `MaterialDerivation.OfPreset(ArmourMaterial)`.
+- `Materials.Get(ArmourMaterial)` and `MaterialInfo`.
+- `HypervelocityMaterials.Of(ArmourMaterial)`, `HypervelocityMaterials.Of(ProjectileMaterial)`.
+- `HypervelocityModel.Breakup(ProjectileSpec, float, float, ArmourMaterial, float, float)`,
+  `RuptureEnergyJ(ArmourMaterial, float, float)`, `FragmentPerforationLimitMm(float, float, ArmourMaterial, float)` (the
+  `in HypervelocityMaterial` overloads stay).
+- `ProjectileMaterialData.Of(ProjectileMaterial)`.
+- `MaterialDatabase.Default`, `MaterialDatabase.DefaultFileText()`, `MaterialDatabase.DefaultFileName`; the embedded resource
+  `DamageSim3D.Core.Data.materials.json`.
+- `MaterialSource.BuiltIn`.
+
+Changed:
+
+- `DerivedMaterial`: the positional `bool IsBuiltIn` parameter (2nd) is gone.
+- `ShipSpec(..., float BulkheadMm = 10f, ArmourMaterial? BulkheadMaterial = null)` (was `ArmourMaterial BulkheadMaterial =
+  ArmourMaterial.StructuralSteel`).
+- `ProjectileSpec(..., ProjectileMaterial? Material = null, ...)` (was `ProjectileMaterial Material = ProjectileMaterial.Steel`).
+  `MaterialData`, `ShockMaterial`, `Normalises`, `DensityKgM3`, `DeMarreK`, `ShatterVelocityMs`, `RicochetWindow` (AP) and
+  everything built on them (`PenetrationAt`, ...) need a resolved round. `Fingerprint()` hashes an unset `Material` as -1.
+- `DamageSession.Create(ShipSpec spec, MaterialDatabase materials, bool adaptive = true, GasFireConfig? config = null, double
+  gameTimeS = 0)`: `materials` is required (was optional, defaulting to the built-in file).
+- `MaterialDatabase.LoadWithMods(string baseFile, string? modDirectory)` (was `LoadWithMods(string? modDirectory)` on top of the
+  built-in file).
+- `MaterialRegistry()` and `MaterialRegistry.FromJson(string json)`: no `withPresets` parameter; a registry starts empty.
+- `ShipLayout3DBuilder.Build(ShipSpec)` = `Build(spec, MaterialDatabase.Empty)`: enum materials and the bulkhead need table keys.
+- `ShipLayout3DBuilder.MakePlate(...)` always sets `Plate.CustomMaterial`; `Plate.Props` / `Plate.MaterialSpec` throw for a plate
+  without one.
+- `ZoneArmour.MaterialSpec` is `MaterialSpec?` (null for an unresolved key or enum zone). `ZoneArmour.Of(spec)`,
+  `ZoneArmour.Of(key)`, `ZoneArmour.Layered(...)` and `TargetPlate.Of(spec)` set `ArmourMaterial.Custom`.
+- `PlateTargets.Whipple(float bumperMm, float gapM, float rearWallMm, MaterialDatabase materials, ArmourMaterial material =
+  Aluminium, float halfSizeM = 1f)` (database added); `PlateTargets.Whipple(MaterialSpec, float, float, MaterialSpec, float,
+  float halfSizeM = 1f, MaterialDatabase? materials = null)`; `PlateTargets.Layered(IReadOnlyList<ArmourLayer>, float halfSizeM
+  = 1f, MaterialDatabase? materials = null)`. Plate stacks now resolve plates and rounds through a database
+  (`PlateTargets.Stack(..., float)` uses `Empty`).
+- `ShipModel.ResolveProjectile` resolves every round (enum by its key, none by the default key) when the model has a resolver.
+- `MaterialResolver` no longer keeps "preset instances": every material with a database entry is resolved through it.
+- `ArmourMaterial` gains `Custom = 255`.
+
+New:
+
+- `MaterialDatabase.DefaultBulkheadKey`, `MaterialDatabase.DefaultProjectileKey`,
+  `MaterialDatabase WithDefaultKeys(string? bulkheadKey, string? projectileKey)`; top-level `"defaults"` object in a materials
+  file.
+- `MaterialDefaultMissingException` (`Setting`, `Where`).
+- `LegacyMaterialKeys.KeyOf(ArmourMaterial)`, `LegacyMaterialKeys.KeyOf(ProjectileMaterial)`
+  (`ProjectileMaterialData.DefaultKey` now forwards to it).
+- `LegacyFingerprints.ArmourOf(MaterialSpec)`, `RoundOf(ProjectileMaterialData)`, `ArmourHash`, `RoundHash`;
+  `Plate.LegacyFingerprint`.
+- `PlateTargets.Stack(IReadOnlyList<TargetPlate>, MaterialDatabase, float halfSizeM = 1f)`.
+- `MaterialConstants.RhaReference` (reference RHA profile of the derivation) and `MaterialConstants.RhaReferenceShock`.
 
 ## MaterialSpec
 
@@ -46,14 +185,11 @@ Optional engine fields are init-only. Their default is NaN, which means "not giv
 | `BoilingPointK`, `LatentHeatVaporisationJKg` | vapour onset (shown in results only) | `2·Tm`, `8·L_f` |
 | `HeatOfCombustionJKg`, `IgnitionTemperatureK`, `StoichO2PerKg` | fuels | the gas / fire config values |
 
-### Presets
+### No presets
 
-`MaterialSpec.Rha`, `StainlessSteel`, `Aluminium`, `Titanium`, `Composite` and `StructuralSteel` are fixed instances. Each one
-carries handbook profile numbers for show. The solver, however, uses the original tables for them: the RHA factor, the density
-and the hypervelocity row. `MaterialSpec.FromPreset(ArmourMaterial)` returns one of these instances.
-
-Only the instance itself counts as built in. A copy is treated as caller-supplied and goes through the derivation, even an
-unchanged copy made with `MaterialSpec.Rha with { }`. That is how the derivation is checked against the original table.
+Core has no preset instances. The old six live in the sample file; tests build their profiles from it
+(`SampleMaterials.Profile`). A raw profile is derived; the same profile resolved through the sample file uses the entry's
+numbers.
 
 ### Bad or missing fields
 
@@ -74,8 +210,8 @@ The derived numbers are always finite, and a test checks this for zeros, NaNs, n
 
 ## How the solver numbers are derived
 
-All constants are in `MaterialConstants`, in one place. Here `T0` = 293.15 K and the reference material is the `MaterialSpec.Rha`
-profile: ρ 7850, c 470, Tm 1773 K, yield 950 MPa, UTS 1100 MPa, HB 300.
+All constants are in `MaterialConstants`, in one place. Here `T0` = 293.15 K and the reference material is the
+`MaterialConstants.RhaReference` profile: ρ 7850, c 470, Tm 1773 K, yield 950 MPa, UTS 1100 MPa, HB 300.
 
 | Solver number | Formula | Notes |
 |---|---|---|
@@ -104,8 +240,9 @@ profile: ρ 7850, c 470, Tm 1773 K, yield 950 MPa, UTS 1100 MPa, HB 300.
 
 ### Where the derived numbers are used
 
-The new behaviour applies only to plates with a caller-supplied material. Preset plates take exactly the old code path, including
-the same random-number sequence.
+Every plate now has a material and takes the same code path. A material with the old neutral numbers (brittleness 0, no
+multi-hit loss, shatter scale 1, ricochet shift 0, spall scales 1, as in the sample file) gives exactly the old results,
+including the same random-number sequence.
 
 - **Kinetic rounds:**
   - Effective thickness is `t × RHA factor / cos θ`.
@@ -119,9 +256,10 @@ the same random-number sequence.
 - **Modules:** a `ComponentSpec.Material` scales how much a round loses per metre of the module, by its mass efficiency. It also
   scales the module's fire damage.
 
-### How the presets come out through the formulas
+### How the old presets come out through the formulas
 
-The test `DerivedPresetProfiles_StayCloseToTheOriginalTable` compares a derived copy of each preset with the original table:
+The test `DerivedPresetProfiles_StayCloseToTheOriginalTable` compares each sample profile, derived, with its sample entry
+(the old table):
 
 | Preset | Original RHA factor | Derived | Hugoniot C0, original / derived (km/s) | Melt onset, original / derived (GPa) |
 |---|---|---|---|---|
@@ -148,7 +286,7 @@ incidence. The test materials and their sources:
 
 | Material | RHA factor | 120 mm-class W long rod (6 kg, 1650 m/s), kg/m² | 120 mm steel AP (20 kg, 1600 m/s), kg/m² | 40 mm AP (0.9 kg, 1200 m/s), kg/m² | Per kg vs RHA |
 |---|---|---|---|---|---|
-| RHA (preset) | 1.000 | 9819 | 3075 | 722 | 1.00 |
+| RHA (sample entry) | 1.000 | 9819 | 3075 | 722 | 1.00 |
 | Steel (Pulsar stainless) | 0.858 | 11522 | 3609 | 847 | 0.85 |
 | Mild steel | 0.695 | 14119 | 4422 | 1038 | 0.70 |
 | Armour steel | 1.186 | 8280 | 2593 | 609 | 1.19 |
@@ -236,7 +374,7 @@ Limits of the layered zones:
 
 Tests check these directions:
 
-- Plastic modules take about 4 times the fire damage of the built-in modules; ceramic modules take about a sixth.
+- Plastic modules take about 4 times the fire damage of modules without a material; ceramic modules take about a sixth.
 - Contents with the config's own kerosene numbers change nothing.
 - A fuel that needs 1500 K to light never catches.
 - A 120 MJ/kg fuel burns hotter.
@@ -245,14 +383,15 @@ Tests check these directions:
 
 `DamageSnapshot.ModelFingerprint` adds the following data, and only when it is present:
 
-- every field of a plate's caller-supplied material;
+- every field of a plate's material, except for plates whose numbers are exactly an old built-in table's
+  (`Plate.LegacyFingerprint`, see "Fingerprints of sample-data ships");
 - the plate's layer flags;
 - a module's `Material` and `Contents`.
 
 As a result:
 
-- A ship built only from presets hashes exactly as before, so existing snapshots still load. This is covered by the reference run
-  recorded on main before the change.
+- A sample ship built with the sample file hashes exactly as before, so existing snapshots still load. This is covered by the
+  reference run recorded on main before the change.
 - A snapshot is refused by a ship whose materials differ in any field.
 - A separately built ship with equal materials accepts the snapshot.
 - With a materials file, the content of the entries in use and the ship's material table are part of the fingerprint too
@@ -260,7 +399,7 @@ As a result:
 
 ## Registry and serialisation
 
-- `MaterialRegistry` looks up a material by key. It starts with the presets and can be filled from code or with
+- `MaterialRegistry` looks up a material by key. It starts empty and can be filled from code or with
   `MaterialRegistry.FromJson`, which reads an array of objects using the field names above.
 - `MaterialSpec.WriteTo` and `MaterialSpec.ReadFrom` let a host store specs in its own save format.
 - `MaterialSpec.ContentHash()` is the stable hash used in fingerprints.
@@ -269,11 +408,10 @@ As a result:
 
 DamageSim3D keeps its material numbers in a data file, so a mod can change or add materials without recompiling.
 
-- **Default file:** `src/DamageSim3D.Core/Data/materials.json`. It is embedded in the assembly (`MaterialDatabase.Default`)
-  and also copied beside the binaries as `Data/materials.json`, so modders can see and copy it. It holds the six built-in
-  presets and the three built-in rounds. Its numbers are exactly the original hard-coded tables. A test resolves every preset
-  and round through it and compares against the fixed instances. The reference run (hash recorded on main) gives the same hash
-  with `MaterialDatabase.Default`.
+- **No default file in Core.** The caller loads its own. The viewer's sample file is `src/DamageSim3D.Viewer/Data/materials.json`
+  (see "Sample data"); it holds the six old armour materials and the three old rounds with exactly the old numbers. The test
+  `SampleFile_ReproducesTheOldBuiltInTablesExactly` checks every one against the old tables (through `LegacyFingerprints`), and
+  the reference run (hash recorded on main) gives the same hash with it.
 - **Entry wins:** where an entry exists, its numbers are used. The derivation from the `MaterialSpec` profile (described above)
   is only the fallback: for materials with no entry (for example a modded resource), and field by field for the numbers an
   entry leaves out.
@@ -286,6 +424,7 @@ DamageSim3D keeps its material numbers in a data file, so a mod can change or ad
 {
   "schema": 1,
   "_comment": "anything starting with _ is ignored",
+  "defaults": { "bulkhead": "structural-steel", "projectile": "steel" },
   "materials": [
     {
       "id": "structural-steel",
@@ -309,6 +448,7 @@ DamageSim3D keeps its material numbers in a data file, so a mod can change or ad
 General rules:
 
 - `schema` is required. This build reads version 1 and refuses any other version.
+- `defaults` is optional: `bulkhead` and `projectile` are material keys (see "Default keys").
 - `id` is required. Ids and aliases are case-insensitive and are stored in lower case.
 - Every group and every field is optional.
 - Numbers are parsed with System.Text.Json, so parsing does not depend on the culture. `950e6` is fine.
@@ -356,11 +496,11 @@ General rules:
 Keys of the form `component:<design>` and other plain ids have no further step. With no entry, the material is derived from its
 profile, and that fallback is logged.
 
-In the default file, `steel` and `iron` are aliases of `structural-steel`, and `aluminum` is an alias of `aluminium`.
+In the sample file, `steel` and `iron` are aliases of `structural-steel`, and `aluminum` is an alias of `aluminium`.
 
 ### Resolution: what the entry gives and what the profile gives
 
-`ShipLayout3DBuilder.Build(spec, database)` and `DamageSession.Create(spec, database = Default)` resolve every material of the
+`ShipLayout3DBuilder.Build(spec, database)` and `DamageSession.Create(spec, database)` resolve every material of the
 ship through the database. `database.Resolve(spec)` does the same for a single material. For each material:
 
 - **Base physical fields** (density, strength, hardness, ...) come from `profileOverride` if the entry has it, else from the
@@ -370,16 +510,14 @@ ship through the database. `database.Resolve(spec)` does the same for a single m
   - The **entry is the authority** for the ballistic numbers (RHA factor 0.90, shock row).
 - **Ballistic, shock, fire and projectile numbers** come from the entry where it has them. Each missing field is derived from
   the merged profile on its own, using the entry's shock data and class when those are given. Each such field is logged.
-- **A preset whose entry gives exactly its original numbers** stays the preset instance. With the default file, preset ships
-  are therefore byte-identical, with the same plates and fingerprints. A mod that changes `rha` turns enum-built RHA plates into
-  plates of the modded material.
-- **`ShipLayout3DBuilder.Build(spec)`**, without a database, is the old behaviour: no file, caller specs derived, presets fixed.
-  Keys still resolve through `ShipSpec.Materials`.
+- **Legacy enum materials** are keys, resolved like any key. A mod that changes `rha` changes every enum-built RHA plate.
+- **`ShipLayout3DBuilder.Build(spec)`**, without a database, is `Build(spec, MaterialDatabase.Empty)`: caller specs derived, keys
+  resolved through `ShipSpec.Materials` only.
 
 ### Overlay rules (mods)
 
 - `MaterialDatabase.Load(path)` reads one file. `LoadDirectory(dir)` reads every `*.json` in the folder (not recursive), in
-  ordinal file-name order. `LoadWithMods(dir)` is `Default.Overlay(LoadDirectory(dir))`. `Merge(layers)` overlays layers in order.
+  ordinal file-name order. `LoadWithMods(baseFile, dir)` is `Load(baseFile).Overlay(LoadDirectory(dir))`. `Merge(layers)` overlays layers in order.
 - Later files win **per entry and per field**:
   - an entry with a new id is added;
   - an entry with an existing id is merged field by field (the later value wins, and a `null` removes the field);
@@ -396,7 +534,6 @@ ship through the database. `database.Resolve(spec)` does the same for a single m
 
 - `ShipModel.MaterialReport.Uses` lists one `MaterialUse` per (key, role), where the role is armour, structure, contents or
   projectile. Each use gives the entry id, how the key matched, and `Source`:
-  - `BuiltIn`;
   - `File`: every number this role uses came from the file;
   - `FileAndDerived`: `DerivedFields` names the numbers derived from the profile;
   - `Derived`: no entry.
@@ -405,7 +542,7 @@ ship through the database. `database.Resolve(spec)` does the same for a single m
 - `database.WithLog(sink)` returns the same database with an `Action<MaterialLogMessage>` sink, and sends the load warnings to
   it straight away. Each use is sent as Info, and each fallback as Warning (`fallback: material 'ceramic' (Armour, zone Broadside
   layer 1): NO materials file entry; every number derived from the profile`). The engine never writes to the console.
-- The viewer prints the report: `--materials <file|folder>` overlays files on the default and prints at start-up, and
+- The viewer prints the report: `--materials <file|folder>` overlays files on the sample file and prints at start-up, and
   `--materials-report` prints a headless report.
 
 ### Fingerprint rule
@@ -421,25 +558,28 @@ ship through the database. `database.Resolve(spec)` does the same for a single m
   - a snapshot still loads after reformatting, reordering, editing `source` notes, or changing entries for materials the ship
     does not use.
 
-  One edge case: a preset plate whose entry still gives exactly its original numbers hashes as the preset, so an edit to that
-  entry that leaves its armour numbers alone (say its projectile group) does not refuse a snapshot. The physics of that ship is
-  unchanged.
+  One edge case: a plate whose material still has exactly an old built-in table's numbers hashes as the enum only
+  (`Plate.LegacyFingerprint`), so an edit to its entry that leaves every number alone (say its source note or an unused
+  profile field of a round) does not refuse a snapshot. The physics of that ship is unchanged.
 - Shots: `HitReplay3D.ProjectileMaterialHash` is the `ContentHash` of the round's caller material. `ToDeterministicBytes()`
-  writes it (built-in rounds have 0 and keep their bytes), and `ProjectileSpec.Fingerprint()` covers it too. A logged or
+  writes it (rounds with exactly an old built-in row's numbers have 0 and keep their bytes), and `ProjectileSpec.Fingerprint()` covers it too. A logged or
   replayed shot with another projectile material, or another entry for it, does not compare equal.
   `ToDeterministicBytes(includeProjectileMaterial: false)` compares only what the shot did.
 
 ## Projectile materials
 
-`ProjectileSpec` (enum `ProjectileMaterial`: steel, tungsten, aluminium) can also take a caller material:
+A `ProjectileSpec` names its penetrator material, first given wins:
 
 - `CustomMaterial = spec` carries a `MaterialSpec` directly;
-- `MaterialKey = "tungsten"` names a key, looked up in the target ship's material table, then in the database.
+- `MaterialKey = "tungsten"` names a key, looked up in the target ship's material table, then in the database;
+- `Material = ProjectileMaterial.Tungsten` (legacy enum) is the key `tungsten`;
+- none of them: the database's `DefaultProjectileKey` (the sample file says `steel`); unset: `MaterialDefaultMissingException`.
 
-The enum stays the default, and the existing constructor and fields work as before. When the round is fired at a ship, the
-material is resolved through that ship's table and database (`ShipModel.ResolveProjectile`, which the solver calls). For a
-target with no database, such as a `PlateTargets` stack, use `database.Resolve(projectile, table)`. Resolution follows the
-same rules as above: the entry wins, missing fields are derived one by one, and fallbacks are logged with role `Projectile`.
+When the round is fired at a ship, the material is resolved through that ship's table and database
+(`ShipModel.ResolveProjectile`, which the solver calls). Plate stacks resolve through the database they were built with. For
+stand-alone use (`PenetrationAt` and the other material properties need a resolved round), use
+`database.Resolve(projectile, table)`. Resolution follows the same rules as above: the entry wins, missing fields are derived
+one by one, and fallbacks are logged with role `Projectile`.
 
 The numbers in use are in `ProjectileSpec.MaterialData` (`ProjectileMaterialData`):
 
@@ -455,9 +595,9 @@ The numbers in use are in `ProjectileSpec.MaterialData` (`ProjectileMaterialData
 Here σ is the flow strength max(3.45 MPa·HB, yield). The constants are in `MaterialConstants`. The tungsten round's 2200 m/s
 shatter speed is a design value that the derivation does not reproduce. That is one reason the file is the source of truth.
 
-The default file reproduces the built-in rounds: `steel` (the `structural-steel` entry), `tungsten` and `aluminium`. A round
-with `MaterialKey = ProjectileMaterialData.DefaultKey(material)` gives results identical to the enum round, which is tested on
-ships and plate stacks, kinetic and hypervelocity.
+The sample file reproduces the old rounds: `steel` (the `structural-steel` entry), `tungsten` and `aluminium`. A round with
+`MaterialKey = ProjectileMaterialData.DefaultKey(material)` gives results identical to the enum round, which is tested on ships
+and plate stacks, kinetic and hypervelocity.
 
 ## Filling a ship from an external builder
 
@@ -468,7 +608,7 @@ The ship definition carries everything an external builder knows:
   `ZoneArmour.Layered(...)`. A layer is `ArmourLayer.Ref(key, mm, gapBeforeM)` or `new ArmourLayer(spec, mm, gapBeforeM)`.
 - **Modules** with their name, role (`ComponentCategory`) and HP, plus a structure material (`MaterialKey` or `Material`) and
   contents (`ContentsKey` or `Contents`).
-- **Bulkheads:** `BulkheadMaterialKey`, `BulkheadSpec` or the enum.
+- **Bulkheads:** `BulkheadMaterialKey`, `BulkheadSpec`, the enum, or the database's `DefaultBulkheadKey`.
 - **The hull shell** is the zones' outer layer.
 
 Keys win over specs, and specs win over enums. Enums and specs can be mixed freely.
@@ -506,8 +646,10 @@ var spec = new ShipSpec("frigate-1", "Frigate", "built by an external builder", 
     BulkheadMaterialKey = "steel",
 };
 
-// 4. The session: built-in file + the game's mod-data folder, with a log sink.
-var db = MaterialDatabase.LoadWithMods(modDataFolder).WithLog(m => logger.Log(m.ToString()));
+// 4. The session: the game's own materials file + its mod-data folder, with a log sink (or MaterialDatabase.Empty: the table
+//    above is enough). The defaults are only needed for ships / rounds that name no bulkhead / round material.
+var db = MaterialDatabase.LoadWithMods(gameMaterialsFile, modDataFolder).WithDefaultKeys(bulkheadKey: "steel", projectileKey: "steel")
+    .WithLog(m => logger.Log(m.ToString()));
 var session = DamageSession.Create(spec, db, adaptive: true, config: null, gameTimeS: now);
 foreach (var f in session.Ship.MaterialReport.Fallbacks) logger.Log(f.ToString()); // ceramic, plastic, rp-1: no entry
 
@@ -552,7 +694,7 @@ DamageSim3D differs in these ways:
 
 ## Limits and guesses
 
-- The default materials file has entries only for the six presets and the three built-in rounds. Other Pulsar ids, such as
+- The sample materials file has entries only for the six old presets and the three old rounds. Other Pulsar ids, such as
   plastic, carbon-fibre, ceramic, copper and the fuels, have no entry yet. They are derived from their profiles and show up as
   fallbacks in the log. Pulsar (or a mod) can add entries for them.
 - The tungsten entry's specific heat, conductivity and UTS are approximate typical heavy-alloy values. Its density, yield,
