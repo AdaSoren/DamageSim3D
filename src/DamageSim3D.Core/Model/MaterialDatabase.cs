@@ -82,6 +82,7 @@ public static class MaterialFields
         yield return N(Fire, "heatOfCombustionJKg", "J/kg", 0, 1e9, true, "fuel: heat of combustion");
         yield return N(Fire, "ignitionTemperatureK", "K", 0, 1e5, true, "fuel: ignition temperature");
         yield return N(Fire, "stoichO2PerKg", "kg/kg", 0, 1000, true, "fuel: kg O₂ per kg fuel");
+        yield return N(Fire, "oxidiserFraction", "kg/kg", 0, 1, false, "oxidiser: kg O₂ released per kg leaked into a space (0 = not an oxidiser)");
         yield return N(Fire, "burnRateScale", "×", 0, 1000, true, "fuel: multiplier on the gas / fire config's burn rates");
         yield return N(Projectile, "densityKgM3", "kg/m³", 0, 1e6, true, "penetrator density (default: the material's density)");
         yield return N(Projectile, "deMarreK", "", 0, 1e6, true, "De Marre K of the penetrator (lower = better penetrator)");

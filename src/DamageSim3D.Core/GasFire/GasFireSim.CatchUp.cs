@@ -229,7 +229,8 @@ public sealed partial class GasFireSim
         foreach (int bi in _touched) Refresh(_blocks[bi]);
         double tau = FlowTimeConstant();
         if (double.IsNaN(tau)) return 0;
-        long k = PowerOfTwoTicks(Config.CatchUpAccuracy * tau, Config.CatchUpMaxStepTicks);
+        double metalTau = MetalTimeConstant();
+        long k = PowerOfTwoTicks(Math.Min(Config.CatchUpAccuracy * tau, Config.CatchUpFireAccuracy * metalTau), Config.CatchUpMaxStepTicks);
         return k >= 2 ? k : 0;
     }
 
@@ -242,6 +243,7 @@ public sealed partial class GasFireSim
         MacroFlows(dt);
         Array.Clear(_moduleBurning);
         CoolRemainders(dt);
+        BurnMetal(dt, state);
         if (state != null) { ApplyFireDamage(state); SyncFireFlags(state); }
         else Array.Clear(_fireDamage);
         Tick += ticks;
@@ -317,7 +319,7 @@ public sealed partial class GasFireSim
         long k = 0;
         if (!double.IsNaN(flowTau) && minTau > 0)
         {
-            k = PowerOfTwoTicks(Math.Min(cfg.CatchUpFireAccuracy * minTau, cfg.CatchUpAccuracy * flowTau), cfg.CatchUpFireMaxStepTicks);
+            k = PowerOfTwoTicks(Math.Min(cfg.CatchUpFireAccuracy * Math.Min(minTau, MetalTimeConstant()), cfg.CatchUpAccuracy * flowTau), cfg.CatchUpFireMaxStepTicks);
             // Not worth leaving the fixed steps for less than two sampling windows.
             if (k < 2L * cfg.CatchUpFireSampleTicks) k = 0;
         }
@@ -348,6 +350,7 @@ public sealed partial class GasFireSim
         MacroFlows(dt);
         CoolRemainders(dt);
         for (int m = 0; m < _fireDamage.Length; m++) _fireDamage[m] += _winDamage[m] * scale;
+        BurnMetal(dt, state);
         if (state != null) { ApplyFireDamage(state); SyncFireFlags(state); }
         else Array.Clear(_fireDamage);
         Tick += ticks;

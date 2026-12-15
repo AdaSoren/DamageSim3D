@@ -286,6 +286,12 @@ public sealed class GasFireLedger
     public long InitialO2, InitialInert, InitialFuel;
     public long VentedO2, VentedInert, VentedFuel;
     public long BurnedFuel, BurnedO2, ProducedInert;
+    /// <summary>
+    /// Metal fires: burnable structure held by the sim at the start plus later changes from hits (the solver burns a share
+    /// at the hit), metal burned by the sim, and O₂ bound into the solid oxide (a sink: it leaves the gas).
+    /// metal: initial = held + burned; O₂: initial = held + vented + burned + bound.
+    /// </summary>
+    public long InitialMetal, BurnedMetal, BoundO2;
 
     public long VentedGas => VentedO2 + VentedInert;
     public long InitialTotal => InitialO2 + InitialInert + InitialFuel;
@@ -304,6 +310,12 @@ public enum GasFireEventKind : byte
     FireBlownOut,
     FireBurnedOut,
     ModuleDestroyedByFire,
+    /// <summary>Leaked oxidiser entered a space's air (Note gives kg of O₂).</summary>
+    OxidiserLeak,
+    /// <summary>Leaked oxidiser went overboard (the space is open to vacuum).</summary>
+    OxidiserVented,
+    MetalFireLit,
+    MetalFireOut,
 }
 
 public readonly record struct GasFireEvent(double Time, GasFireEventKind Kind, int Block, Vector3 Position, string Note);

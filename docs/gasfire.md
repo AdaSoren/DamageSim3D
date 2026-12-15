@@ -65,12 +65,15 @@ fuel fires are one-shot events from the solver.
   - The solver's `FuelFire` events light a kernel at the tank's breaches, on both sides of each.
   - Incendiary breaches (bursts, jets, detonations) light fuel already spilled into a space.
 - **Burning:**
-  - Fuel burns at `min(0.02, 0.002 + 0.5·fuel_kg)` kg/s per cell, using 3.4 kg O₂ per kg fuel.
+  - Fuel burns at `min(0.02, 0.002 + 0.5·fuel_kg)` kg/s per cell in normal air, times the oxygen factor ([fire.md](fire.md)), using 3.4 kg O₂ per kg fuel.
   - The products are added to the inert gas.
   - 30 % of the 43 MJ/kg heats the gas, capped at 2200 K; the rest is treated as going into structure.
   - Gas cools towards ambient with τ = 3 s (fine cells) and 20 s (coarse remainders).
 - **Going out:**
   - **Starved:** O₂ below 0.12 or pressure below 15 kPa. A sealed tank fire uses up its ullage oxygen and goes out.
+- **Oxygen level:** the burn rate scales with the O₂ mass fraction (×1 in air, about ×0.5 just above starvation, up to ×4 in
+  enriched air). Enriched air also raises the flame temperature cap and lowers the ignition temperature. Leaked oxidiser enters
+  a space's air, and burning structure (metal fires) burns over time. See [fire.md](fire.md).
   - **Blown out:** local speed above 25 m/s, typical blow-off speeds for hydrocarbon diffusion flames. Hole mouths blow out.
   - **Burned out:** no fuel left in the cell.
 - **Spreading:** burning cells grow the patch into the neighbouring coarse volume, and heat conducts to fuel-bearing neighbours.

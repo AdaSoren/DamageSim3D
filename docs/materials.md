@@ -476,6 +476,7 @@ General rules:
 | `fire.fireVulnerability`, `fire.hotGasThresholdScale` | × | Module fire / hot-gas damage multiplier, and the hot-gas threshold scale |
 | `fire.heatOfCombustionJKg`, `fire.ignitionTemperatureK`, `fire.stoichO2PerKg` | J/kg, K, kg/kg | Fuel numbers (contents). These win over the caller's `MaterialSpec` values |
 | `fire.burnRateScale` | × | Fuel: multiplies the config's `BurnRateBase`, `BurnRatePerKgFuel` and `MaxCellBurnRate` (mass-weighted over the tanks) |
+| `fire.oxidiserFraction` | kg/kg | Oxidiser: kg O₂ released per kg leaked into a space by the gas sim (LOX 1). Not given = not an oxidiser ([fire.md](fire.md)) |
 | `projectile.densityKgM3` | kg/m³ | Penetrator density (default: the material's density) |
 | `projectile.deMarreK` | – | De Marre K of the penetrator (penetrator quality; lower is better) |
 | `projectile.shatterVelocityMs` | m/s | A round that does not penetrate shatters above this speed |

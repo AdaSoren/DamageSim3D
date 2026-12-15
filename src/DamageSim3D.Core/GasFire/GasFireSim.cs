@@ -57,7 +57,7 @@ public sealed partial class GasFireSim
     public long Tick { get; private set; }
 
     /// <summary>True while anything can still change: an active hole, a fine patch or a plume.</summary>
-    public bool IsActive => _activeHoles > 0 || _patchCount > 0 || _plumeCount > 0;
+    public bool IsActive => _activeHoles > 0 || _patchCount > 0 || _plumeCount > 0 || _metalLitCount > 0;
 
     /// <summary>No fine blocks are active (all patches merged, all plumes retired). Slow coarse leaks may still run.</summary>
     public bool IsSettled => _patchCount == 0 && _plumeCount == 0;
@@ -95,6 +95,7 @@ public sealed partial class GasFireSim
         _moduleOpened = new bool[ship.Modules.Count];
         _winDamage = new double[ship.Modules.Count];
         BuildBlocks();
+        InitMetal();
         foreach (var b in _blocks)
         {
             Ledger.InitialO2 += b.O2;
@@ -477,6 +478,7 @@ public sealed partial class GasFireSim
             }
             if (!any) Ignite(mb, mb.Box.Center, 0.75f);
         }
+        ApplyContents(replay, state);
         if (state != null) SyncFireFlags(state);
     }
 
@@ -644,6 +646,7 @@ public sealed partial class GasFireSim
             var b = _blocks[bi];
             if (b.Patch is { BurningCells: > 0 }) Grow(b);
         }
+        BurnMetal(dt, state);
         long t4 = Stopwatch.GetTimestamp();
         Stats.FlowMicroseconds += Stopwatch.GetElapsedTime(t1, t2).TotalMilliseconds * 1000;
         Stats.RelaxMicroseconds += Stopwatch.GetElapsedTime(t2, t3).TotalMilliseconds * 1000;
@@ -1378,7 +1381,7 @@ public sealed partial class GasFireSim
                 else if (c.Speed > cfg.BlowoutVelocity) { c.Burning = false; blown++; }
                 else if (o2f < cfg.MinO2Fraction || pc < cfg.MinBurnPressure) { c.Burning = false; starved++; }
             }
-            else if (c.Fuel > 0 && c.T >= cfg.IgnitionTemperature && o2f >= cfg.MinO2Fraction && pc >= cfg.MinBurnPressure)
+            else if (c.Fuel > 0 && c.T >= IgnitionTemperatureAt(o2f) && o2f >= cfg.MinO2Fraction && pc >= cfg.MinBurnPressure)
             {
                 // Lights even in fast flow; the blowout check above puts it out again next step.
                 c.Burning = true;
@@ -1386,7 +1389,7 @@ public sealed partial class GasFireSim
             int mod = c.AdjModule;
             if (c.Burning)
             {
-                double rate = Math.Min(cfg.MaxCellBurnRate, cfg.BurnRateBase + cfg.BurnRatePerKgFuel * GasUnits.ToKg(c.Fuel));
+                double rate = Math.Min(cfg.MaxCellBurnRate, cfg.BurnRateBase + cfg.BurnRatePerKgFuel * GasUnits.ToKg(c.Fuel)) * OxygenBurnFactor(o2f);
                 long fb = Math.Min(c.Fuel, (long)(rate * dt * GasUnits.UnitsPerKg));
                 long o2n = (long)Math.Round(fb * cfg.StoichO2PerFuel);
                 if (o2n > c.O2)
@@ -1402,7 +1405,7 @@ public sealed partial class GasFireSim
                     p.WinFuel += fb; p.WinO2 += o2n;
                     double fkg = GasUnits.ToKg(fb);
                     double gkg = GasUnits.ToKg(c.O2 + c.Inert);
-                    c.T = Math.Min(cfg.FlameTemperatureCap, c.T + fkg * cfg.FuelHeatOfCombustion * cfg.HeatRetainedFraction / (gkg * GasUnits.Cv));
+                    c.T = Math.Min(FlameCapAt(o2f), c.T + fkg * cfg.FuelHeatOfCombustion * cfg.HeatRetainedFraction / (gkg * GasUnits.Cv));
                     c.BurnRate = (float)(fkg / dt);
                     if (mod >= 0) { _fireDamage[mod] += fkg * cfg.FireDamagePerKgFuel * _fireVulnerability[mod]; _moduleBurning[mod] = true; }
                     burning++;
@@ -1435,6 +1438,29 @@ public sealed partial class GasFireSim
         }
         p.BurningCells = burning;
     }
+
+    /// <summary>Enrichment above normal air: 0 at or below air, 1 in pure O₂.</summary>
+    private double Enrichment(double o2f)
+    {
+        double air = Config.O2MassFraction;
+        return air >= 1 ? 0 : Math.Clamp((o2f - air) / (1 - air), 0, 1);
+    }
+
+    /// <summary>Burn-rate factor of the local O₂ mass fraction: (Y / Y_air)^n, capped (docs/fire.md).</summary>
+    internal double OxygenBurnFactor(double o2f)
+    {
+        var cfg = Config;
+        if (cfg.OxygenBurnRateExponent == 0 || o2f <= 0) return o2f <= 0 && cfg.OxygenBurnRateExponent != 0 ? 0 : 1;
+        double r = o2f / cfg.O2MassFraction;
+        double f = cfg.OxygenBurnRateExponent == 1 ? r : Math.Pow(r, cfg.OxygenBurnRateExponent);
+        return Math.Min(cfg.MaxOxygenBurnFactor, f);
+    }
+
+    /// <summary>Flame temperature cap: the config cap in air, rising with enrichment.</summary>
+    private double FlameCapAt(double o2f) => Config.FlameTemperatureCap + Config.EnrichedFlameTemperatureGain * Enrichment(o2f);
+
+    /// <summary>Ignition temperature: the config value in air or leaner, lower in enriched air.</summary>
+    private double IgnitionTemperatureAt(double o2f) => Config.IgnitionTemperature * (1 - Config.EnrichedIgnitionDrop * Enrichment(o2f));
 
     /// <summary>Burning cells on the patch edge pull neighbouring coarse volume into the patch so the fire can spread.</summary>
     private void Grow(CoarseBlock b)
@@ -1495,6 +1521,7 @@ public sealed partial class GasFireSim
             }
             state.OnFire[m] = burning;
         }
+        SyncMetal(state);
     }
 
     // ================================================================ inspection
@@ -1525,11 +1552,14 @@ public sealed partial class GasFireSim
         var (o2, inert, fuel) = Totals();
         var l = Ledger;
         var sb = new StringBuilder();
-        if (o2 + l.VentedO2 + l.BurnedO2 != l.InitialO2) sb.Append($"O2 off by {o2 + l.VentedO2 + l.BurnedO2 - l.InitialO2}; ");
+        if (o2 + l.VentedO2 + l.BurnedO2 + l.BoundO2 != l.InitialO2) sb.Append($"O2 off by {o2 + l.VentedO2 + l.BurnedO2 + l.BoundO2 - l.InitialO2}; ");
+        long metal = 0;
+        foreach (long u in _metal) metal += u;
+        if (metal + l.BurnedMetal != l.InitialMetal) sb.Append($"metal off by {metal + l.BurnedMetal - l.InitialMetal}; ");
         if (fuel + l.VentedFuel + l.BurnedFuel != l.InitialFuel) sb.Append($"fuel off by {fuel + l.VentedFuel + l.BurnedFuel - l.InitialFuel}; ");
         if (inert + l.VentedInert != l.InitialInert + l.ProducedInert) sb.Append($"inert off by {inert + l.VentedInert - l.InitialInert - l.ProducedInert}; ");
         if (l.ProducedInert != l.BurnedFuel + l.BurnedO2) sb.Append("products != burned fuel + O2; ");
-        if (o2 + inert + fuel + l.VentedTotal != l.InitialTotal) sb.Append("total mass off; ");
+        if (o2 + inert + fuel + l.VentedTotal + l.BoundO2 != l.InitialTotal) sb.Append("total mass off; ");
         return sb.ToString();
     }
 
@@ -1566,6 +1596,11 @@ public sealed partial class GasFireSim
         }
         w.Write(_events.Count);
         foreach (var e in _events) { w.Write(e.Time); w.Write((byte)e.Kind); w.Write(e.Block); }
+        if (_hasMetal)
+        {
+            w.Write(Ledger.InitialMetal); w.Write(Ledger.BurnedMetal); w.Write(Ledger.BoundO2);
+            for (int m = 0; m < _metal.Length; m++) { w.Write(_metal[m]); w.Write(_metalLit[m]); }
+        }
         w.Flush();
         return ms.ToArray();
     }

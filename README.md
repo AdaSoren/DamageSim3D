@@ -6,7 +6,8 @@ hit-cam viewer.
 ![X-ray hit-cam](docs/xray-hitcam.png)
 
 An optional **adaptive gas and fire simulation** vents air through breaches, sprays fuel, burns, and merges back once
-settled, with exact mass bookkeeping. See [docs/gasfire.md](docs/gasfire.md).
+settled, with exact mass bookkeeping. See [docs/gasfire.md](docs/gasfire.md). Fires respond to the oxygen level, leaked
+oxidiser and burning structure (metal fires): see [docs/fire.md](docs/fire.md).
 
 ![Venting and fire](docs/gasfire.png)
 

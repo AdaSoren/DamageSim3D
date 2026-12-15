@@ -74,7 +74,8 @@ internal static class MaterialRegressionReference
         // 3. Gas / fire: fuel-tank hits on the Xerxes, 2 s of fixed steps, an elapsed-time catch-up, then the snapshot bytes.
         {
             var ship = build(ShipPresets.All.First(s => s.Id == "xerxes"));
-            var s = new DamageSession(ship, true, null, 0);
+            // Oxygen burn factor off: the fire-refine change (docs/fire.md) intentionally alters default fire results; with the three oxygen terms at 0 the old model, and its config fingerprint, are exact.
+            var s = new DamageSession(ship, true, new GasFireConfig { OxygenBurnRateExponent = 0, EnrichedFlameTemperatureGain = 0, EnrichedIgnitionDrop = 0 }, 0);
             s.Fire(GasFireBenchmark.FuelTankShot(ship, WeaponPresets.Heat, 42), 0);
             s.Fire(GasFireBenchmark.FuelTankShot(ship, WeaponPresets.Aphe, 7), 0.5);
             s.Advance(2.0);

@@ -105,6 +105,39 @@ public sealed class GasFireConfig
     /// <summary>When true the simulation subtracts fire damage from <see cref="Ballistics.ShipDamageState.Hp"/>.</summary>
     public bool FireDamagesModules = true;
 
+    // ---- oxygen level (docs/fire.md)
+    /// <summary>
+    /// Burn rate scales with the local O₂ mass fraction as (Y_O₂ / <see cref="O2MassFraction"/>)^n: 1 in normal air, about
+    /// 0.5 just above starvation, more in enriched air. 0 turns the scaling off.
+    /// </summary>
+    public double OxygenBurnRateExponent = 1.0;
+    /// <summary>Cap on the oxygen burn-rate factor (pure O₂ would give 4.3 with n = 1).</summary>
+    public double MaxOxygenBurnFactor = 4.0;
+    /// <summary>
+    /// The flame temperature cap rises by this much (K) between normal air and pure O₂, in proportion to the enrichment
+    /// (Y_O₂ − air) / (1 − air). Less nitrogen to heat means a hotter flame.
+    /// </summary>
+    public double EnrichedFlameTemperatureGain = 800;
+    /// <summary>The ignition temperature drops by this share between normal air and pure O₂ (in proportion to the enrichment).</summary>
+    public double EnrichedIgnitionDrop = 0.25;
+
+    // ---- leaked oxidiser (contents blocks whose material has an OxidiserFraction)
+    /// <summary>A leak into a space below this pressure (Pa) goes straight overboard: the space is already open to vacuum.</summary>
+    public double LeakVentBelowPressure = 5000;
+    /// <summary>
+    /// A leak raises its space to at most this pressure (Pa); the rest boils off overboard (the solver's record already
+    /// counts it as lost). A liquid pool that boils over time is not modelled.
+    /// </summary>
+    public double LeakMaxPressure = 3 * 101_325;
+
+    // ---- metal fires (burnable structure, ComponentSpec.BurnableMassKg)
+    /// <summary>Burn rate of one module's burning structure in normal air (kg/s); scaled by the oxygen factor and fire.burnRateScale.</summary>
+    public double MetalBurnRate = 0.05;
+    /// <summary>Below this O₂ mass fraction a metal fire gets no oxygen from the air (metals burn in leaner air than hydrocarbons).</summary>
+    public double MetalMinO2Fraction = 0.08;
+    /// <summary>kg O₂ per kg metal when the material gives no StoichO2PerKg (magnesium to MgO: 0.66).</summary>
+    public double MetalStoichO2PerKg = 0.66;
+
     // ---- merge back to coarse
     public double MinPatchLifetime = 0.5;
     public double MergeTemperatureTolerance = 25;

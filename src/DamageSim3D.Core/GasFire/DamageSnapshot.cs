@@ -114,11 +114,23 @@ public static class DamageSnapshot
     }
 
     /// <summary>Fingerprint of every public field of a gas / fire config (sorted by name), so tuning changes are detected.</summary>
+    /// <summary>Later config fields and the value at which each leaves the older model unchanged (docs/fire.md).</summary>
+    private static readonly Dictionary<string, double> NeutralConfigFields = new(StringComparer.Ordinal)
+    {
+        ["OxygenBurnRateExponent"] = 0, ["EnrichedFlameTemperatureGain"] = 0, ["EnrichedIgnitionDrop"] = 0,
+        ["MaxOxygenBurnFactor"] = 4.0, ["LeakVentBelowPressure"] = 5000, ["LeakMaxPressure"] = 3 * 101_325,
+        ["MetalBurnRate"] = 0.05, ["MetalMinO2Fraction"] = 0.08, ["MetalStoichO2PerKg"] = 0.66,
+    };
+
     public static ulong ConfigFingerprint(GasFireConfig config)
     {
         var h = new Fnv();
         foreach (var f in typeof(GasFireConfig).GetFields(BindingFlags.Public | BindingFlags.Instance).OrderBy(f => f.Name, StringComparer.Ordinal))
         {
+            // Fields added after the format was fixed are left out while they hold their neutral value, so a config that
+            // reproduces the older model keeps its old fingerprint (and its saved snapshots load).
+            if (NeutralConfigFields.TryGetValue(f.Name, out double neutral) && f.GetValue(config) is double v &&
+                BitConverter.DoubleToInt64Bits(v) == BitConverter.DoubleToInt64Bits(neutral)) continue;
             h.Add(f.Name);
             switch (f.GetValue(config))
             {

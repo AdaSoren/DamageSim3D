@@ -64,6 +64,12 @@ public sealed record MaterialSpec(
     public double IgnitionTemperatureK { get; init; } = double.NaN;
     /// <summary>Fuels: kg O₂ burned per kg of fuel. Default: the gas / fire config value. Clamped to at least 0.1.</summary>
     public double StoichO2PerKg { get; init; } = double.NaN;
+    /// <summary>
+    /// Oxidisers: kg of O₂ released per kg when the material leaks into a space's air (liquid oxygen 1, high-test peroxide
+    /// about 0.47); the rest of the mass joins the inert gas. NaN or 0 = not an oxidiser. Hashed only when given (so other
+    /// materials keep their hashes) and not written by <see cref="WriteTo"/>.
+    /// </summary>
+    public double OxidiserFraction { get; init; } = double.NaN;
 
     /// <summary>
     /// Every solver parameter of this material: the <see cref="Resolution"/>'s numbers when the spec was resolved through a
@@ -112,6 +118,7 @@ public sealed record MaterialSpec(
         // Resolved through a materials file: the entry's canonical content and every resolved number (absent otherwise, so
         // specs as the caller made them hash as before).
         if (Resolution is { } r) { Mix(0x5245534F4C564544UL); Mix(r.Hash); }
+        if (double.IsFinite(OxidiserFraction) && OxidiserFraction > 0) { Mix(0x4F584944495345UL); Mix((ulong)BitConverter.DoubleToInt64Bits(OxidiserFraction)); }
         return h;
     }
 
@@ -546,6 +553,7 @@ public sealed class MaterialRegistry
                 LatentHeatFusionJKg = N("LatentHeatFusionJKg", double.NaN), BoilingPointK = N("BoilingPointK", double.NaN),
                 LatentHeatVaporisationJKg = N("LatentHeatVaporisationJKg", double.NaN), HeatOfCombustionJKg = N("HeatOfCombustionJKg", double.NaN),
                 IgnitionTemperatureK = N("IgnitionTemperatureK", double.NaN), StoichO2PerKg = N("StoichO2PerKg", double.NaN),
+                OxidiserFraction = N("OxidiserFraction", double.NaN),
             };
             reg.Add(spec);
         }

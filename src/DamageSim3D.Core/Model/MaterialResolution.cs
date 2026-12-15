@@ -215,6 +215,7 @@ public sealed class ResolvedMaterial : IEquatable<ResolvedMaterial>
             HeatOfCombustionJKg = e.Number("fire.heatOfCombustionJKg") ?? c.HeatOfCombustionJKg,
             IgnitionTemperatureK = e.Number("fire.ignitionTemperatureK") ?? c.IgnitionTemperatureK,
             StoichO2PerKg = e.Number("fire.stoichO2PerKg") ?? c.StoichO2PerKg,
+            OxidiserFraction = e.Number("fire.oxidiserFraction") ?? c.OxidiserFraction,
             Resolution = null,
         };
     }

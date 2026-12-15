@@ -196,7 +196,10 @@ It burns apart from the tank's fuel:
   or destroyed module. The hit logs `EventKind.MetalFire` and sets `ShipDamageState.MetalFire`.
 * **At the hit:** that hit's HP share of the structure left burns (half of it when the module is destroyed). It is reported as
   a `ContentsLossRecord` with `BlockIndex` −1 and the structure's key, and `ShipDamageState.BurnableKg` keeps the rest.
-* **Not yet:** the gas sim does not carry the second species over time. A metal fire burns at hits only (see "Not done").
+* **Over time:** with the adaptive gas sim on, a lit metal fire keeps burning in its module's space as a second fuel species. It
+  uses that space's O₂, follows the oxygen level, and its self-oxidised share burns without air ([fire.md](fire.md)).
+* **Oxidiser leaks:** a contents block whose material has `OxidiserFraction` (e.g. LOX) leaks into its space's air in the gas
+  sim and feeds fires there, unless the space is open to vacuum ([fire.md](fire.md)).
 
 ## Snapshots and compatibility
 
@@ -301,7 +304,6 @@ GasFireSim: public const int DefaultSpaceCount = 5;  public int SpaceCount { get
 
 ## Not done / open
 
-* A metal fire as a second species in the gas sim, burning over time. Today it burns only at hits.
 * Mixing a breached fuel block and oxidiser block into one spill that burns without outside air. Today only
   `SelfOxidisedFraction` burns at the hit.
 * Exact solids for blast distances and the gas sim's fine cells. These still use the solids' bounding box.

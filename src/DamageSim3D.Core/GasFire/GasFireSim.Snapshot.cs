@@ -131,6 +131,7 @@ public sealed partial class GasFireSim
             }
         }
 
+        WriteMetal(w);
         if (!includeEvents) return;
         SnapshotIO.WriteVarLong(w, _events.Count);
         foreach (var e in _events)
@@ -284,6 +285,7 @@ public sealed partial class GasFireSim
             _holes.Add(h);
         }
 
+        ReadMetal(r);
         _events.Clear();
         if (includeEvents)
         {

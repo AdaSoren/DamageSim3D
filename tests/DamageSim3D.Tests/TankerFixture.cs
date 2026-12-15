@@ -15,7 +15,7 @@ internal static class TankerFixture
     private static readonly MaterialSpec Methane = new("lch4", 422, 3480, 0.19, 91, 0, 0, 0)
     { HeatOfCombustionJKg = 50.0e6, IgnitionTemperatureK = 853, StoichO2PerKg = 3.99, BoilingPointK = 112 };
 
-    private static readonly MaterialSpec Lox = new("lox", 1141, 1700, 0.15, 54, 0, 0, 0) { BoilingPointK = 90 };
+    private static readonly MaterialSpec Lox = new("lox", 1141, 1700, 0.15, 54, 0, 0, 0) { BoilingPointK = 90, OxidiserFraction = 1 };
 
     private static readonly MaterialSpec Magnesium = new("magnesium", 1740, 1020, 156, 923, 90e6, 200e6, 35)
     { HeatOfCombustionJKg = 24.7e6, IgnitionTemperatureK = 746 };
