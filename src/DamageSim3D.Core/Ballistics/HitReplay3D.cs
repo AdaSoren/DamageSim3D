@@ -13,6 +13,8 @@ public enum SegmentKind : byte
     HeshSpall,
     HeFragment,
     Detonation,
+    /// <summary>A representative track of a hypervelocity debris cloud (see <see cref="HitReplay3D.DebrisClouds"/>).</summary>
+    DebrisCloud,
 }
 
 public enum EventKind : byte
@@ -33,6 +35,11 @@ public enum EventKind : byte
     FuelLeak,
     ReactorBreach,
     Miss,
+    /// <summary>
+    /// The projectile (or an earlier cloud) broke up into an expanding debris cloud. Position = cloud origin, PlateIndex = plate
+    /// it formed at, VelocityBefore / VelocityAfter = mean / max debris speed. Full data in <see cref="HitReplay3D.DebrisClouds"/>.
+    /// </summary>
+    DebrisCloud,
 }
 
 public enum ShotVerdict : byte
@@ -90,6 +97,37 @@ public readonly record struct BreachRecord(
     BreachKind Kind, Vector3 Position, Vector3 Normal, float DiameterM, int PlateIndex, int ModuleIndex, bool ModuleDestroyed,
     SegmentKind Source, float Time);
 
+/// <summary>
+/// One hypervelocity debris cloud: where it formed, its shape and contents, and what it did to the next plate on its axis.
+/// <see cref="Stage"/> 0 = formed by the projectile at a plate; 1, 2… = residual cloud behind a plate the cloud tore through.
+/// Target fields are -1 / 0 when <see cref="Outcome"/> is <see cref="DebrisCloudOutcome.FlewClear"/>.
+/// </summary>
+public readonly record struct DebrisCloudRecord(
+    int Stage,
+    float Time,
+    Vector3 Origin,
+    Vector3 Axis,
+    int PlateIndex,
+    DebrisRegime Regime,
+    float HalfAngleDeg,
+    int FragmentCount,
+    float TotalMassKg,
+    float ProjectileMassKg,
+    float LargestFragmentMm,
+    float MeltFraction,
+    float ShockPressureGPa,
+    float MeanSpeedMs,
+    float MaxSpeedMs,
+    float KineticEnergyJ,
+    int TargetPlateIndex,
+    float StandOffM,
+    float LoadRadiusM,
+    float EnergyAtTargetJ,
+    float RuptureEnergyJ,
+    float FragmentLimitMm,
+    float TargetThicknessMm,
+    DebrisCloudOutcome Outcome);
+
 public readonly record struct ModuleHit(int ModuleIndex, string ModuleId, float Time, float HpBefore, float HpAfter, bool Destroyed, SegmentKind Source);
 
 /// <summary>Everything one shot did, with timestamps for slow-motion playback.</summary>
@@ -114,6 +152,12 @@ public sealed class HitReplay3D
     /// </summary>
     public List<BreachRecord> Breaches => _breaches ??= new List<BreachRecord>();
     public bool HasBreaches => _breaches is { Count: > 0 };
+
+    private List<DebrisCloudRecord>? _clouds;
+
+    /// <summary>Hypervelocity debris clouds (empty below ~2.5 km/s or when the solver's hypervelocity model is off).</summary>
+    public List<DebrisCloudRecord> DebrisClouds => _clouds ??= new List<DebrisCloudRecord>();
+    public bool HasDebrisClouds => _clouds is { Count: > 0 };
 
     public ShotVerdict Verdict { get; set; } = ShotVerdict.Miss;
 
@@ -157,6 +201,20 @@ public sealed class HitReplay3D
         foreach (var h in ModuleHits)
         {
             w.Write(h.ModuleIndex); w.Write(h.ModuleId); w.Write(h.Time); w.Write(h.HpBefore); w.Write(h.HpAfter); w.Write(h.Destroyed); w.Write((byte)h.Source);
+        }
+        if (HasDebrisClouds)
+        {
+            // Only written when present, so replays without clouds keep their pre-hypervelocity bytes.
+            w.Write(_clouds!.Count);
+            foreach (var c in _clouds)
+            {
+                w.Write(c.Stage); w.Write(c.Time); W(w, c.Origin); W(w, c.Axis); w.Write(c.PlateIndex); w.Write((byte)c.Regime);
+                w.Write(c.HalfAngleDeg); w.Write(c.FragmentCount); w.Write(c.TotalMassKg); w.Write(c.ProjectileMassKg);
+                w.Write(c.LargestFragmentMm); w.Write(c.MeltFraction); w.Write(c.ShockPressureGPa); w.Write(c.MeanSpeedMs);
+                w.Write(c.MaxSpeedMs); w.Write(c.KineticEnergyJ); w.Write(c.TargetPlateIndex); w.Write(c.StandOffM);
+                w.Write(c.LoadRadiusM); w.Write(c.EnergyAtTargetJ); w.Write(c.RuptureEnergyJ); w.Write(c.FragmentLimitMm);
+                w.Write(c.TargetThicknessMm); w.Write((byte)c.Outcome);
+            }
         }
         w.Flush();
         return ms.ToArray();

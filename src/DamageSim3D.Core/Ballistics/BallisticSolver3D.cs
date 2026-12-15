@@ -57,6 +57,16 @@ public sealed class BallisticSolver3D
     /// </summary>
     public bool RecordBreaches { get; set; }
 
+    /// <summary>
+    /// Hypervelocity breakup (on by default): a kinetic round perforating a plate faster than ~2.5 km/s (normal component)
+    /// sheds part or all of itself as an expanding debris cloud (<see cref="HypervelocityModel"/>), blended in smoothly up to
+    /// 3.5 km/s. Below 2.5 km/s nothing changes. Turn off to get the classic intact-slug behaviour at every speed.
+    /// </summary>
+    public bool HypervelocityBreakup { get; set; } = true;
+
+    /// <summary>Deepest residual-cloud stage traced (a cloud that tears a plate continues as a weaker cloud).</summary>
+    public const int MaxDebrisCloudStages = 3;
+
     // ---------------------------------------------------------------- public helpers
 
     /// <summary>Line-of-sight thickness t / cos θ (cos clamped at <see cref="MinCos"/>).</summary>
@@ -278,11 +288,20 @@ public sealed class BallisticSolver3D
                 {
                     float vbl = p.VelocityForPenetration(eff, v);
                     float vr = MathF.Sqrt(MathF.Max(v * v - vbl * vbl, 0f));
+                    // Hypervelocity breakup (weight 0, i.e. skipped entirely, below 2.5 km/s normal speed).
+                    BreakupResult br = HypervelocityBreakup && !hullExit
+                        ? HypervelocityModel.Breakup(p, v, imp.CosAngle, plate.Material, plate.ThicknessMm, vr)
+                        : default;
+                    bool hv = br.FragmentedFraction > 0f;
+                    bool destroyed = hv && br.FragmentedFraction >= 0.999f;
+                    string note = imp.Overmatch ? "Overmatch" : "";
+                    if (hv) note += (note.Length > 0 ? ", " : "") + (destroyed ? "projectile broke up" : $"{br.FragmentedFraction * 100f:F0}% of projectile broke up");
                     var e = new ReplayEvent(hullExit ? EventKind.Exit : EventKind.Perforation, _time, point, plate.Index, plate.Name,
-                        imp.AngleDeg, imp.NominalMm, eff, pen, true, v, vr, imp.Overmatch ? "Overmatch" : "");
+                        imp.AngleDeg, imp.NominalMm, eff, pen, true, v, vr, note);
                     _replay.Events.Add(e);
                     SetFirstImpact(e, ShotVerdict.Penetration);
-                    if (RecordBreaches) PlateBreach(plate, point, dir, p.CalibreMm * 1.2f / 1000f, _segKind);
+                    if (RecordBreaches) PlateBreach(plate, point, dir, (hv ? br.HoleDiameterMm : p.CalibreMm * 1.2f) / 1000f, _segKind);
+                    var preDir = dir;
                     if (armed) fuseRemaining -= hit.T;
 
                     // Normalisation towards the plate normal (steel AP only, a few degrees).
@@ -294,12 +313,28 @@ public sealed class BallisticSolver3D
                         dir = Vector3.Normalize(Vector3.Lerp(dir, into, k));
                     }
 
-                    if (!hullExit) KineticSpall(point + dir * 0.01f, dir, plate, eff, vr, _time);
+                    if (!hullExit && !destroyed) KineticSpall(point + dir * 0.01f, dir, plate, eff, vr, _time);
                     if (external) entered = true;
                     if (hullExit)
                     {
                         exited = true;
                         entered = false;
+                    }
+
+                    if (hv)
+                    {
+                        float mass = br.TotalMassKg;
+                        SolveDebrisCloud(new Cloud(0, point, preDir, _time, plate.Index, br.Regime, br.HalfAngleDeg,
+                            br.FragmentCount, mass, br.ProjectileDebrisMassKg, br.LargestFragmentDiameterMm(p.CalibreMm), p.DensityKgM3,
+                            br.MeltFraction, br.ShockPressureGPa, br.MeanSpeedMs, br.MaxSpeedMs, br.KineticEnergyJ, p.CalibreMm));
+                        if (destroyed)
+                        {
+                            // Nothing intact is left: the debris cloud carries on alone (an APHE filler is dispersed, not fired).
+                            done = true;
+                            break;
+                        }
+                        float keep = 1f - br.FragmentedFraction;
+                        _p = p = p with { MassKg = p.MassKg * keep, LengthCalibres = p.LengthCalibres * keep };
                     }
 
                     if (p.Warhead == WarheadType.APHE && !armed && eff >= p.FuseSensitivityMm)
@@ -426,6 +461,143 @@ public sealed class BallisticSolver3D
             TraceFragment(origin, d, speed, mass, pen, range, SegmentKind.Spall, time);
         }
         _replay.SpallFragmentCount += n;
+    }
+
+    // ---------------------------------------------------------------- hypervelocity debris cloud
+
+    /// <summary>Clouds start on the plate they formed at; rays ignore hits closer than this (m) to skip that plate.</summary>
+    private const float CloudTMin = 1e-3f;
+
+    private readonly record struct Cloud(
+        int Stage, Vector3 Origin, Vector3 Axis, float Time, int PlateIndex, DebrisRegime Regime, float HalfAngleDeg, int FragmentCount,
+        float MassKg, float ProjectileMassKg, float LargestMm, float DensityKgM3, float Melt, float PressureGPa, float MeanSpeed,
+        float MaxSpeed, float EnergyJ, float RefDiameterMm);
+
+    /// <summary>
+    /// One debris cloud: emits its record and event, traces representative fragment tracks (they damage modules and lose
+    /// energy in them), then lets the whole cloud attack the first plate on its axis. The plate tears if either the spread
+    /// load exceeds its rupture energy (K·σ·t²·R, R = loaded radius at that stand-off) or the largest solid fragment craters
+    /// through it (k·P∞). A torn plate passes on a weaker, wider residual cloud.
+    /// </summary>
+    private void SolveDebrisCloud(in Cloud c)
+    {
+        string srcName = c.PlateIndex >= 0 ? _ship.Plates[c.PlateIndex].Name : "";
+        _replay.Events.Add(new ReplayEvent(EventKind.DebrisCloud, c.Time, c.Origin, c.PlateIndex, srcName, 0f, 0f, 0f, 0f, false,
+            c.MeanSpeed, c.MaxSpeed,
+            $"Debris cloud ({c.Regime}): {c.FragmentCount} solid fragments, {c.MassKg * 1000f:F1} g, half-angle {c.HalfAngleDeg:F0}°"));
+
+        float maxRange = _ship.BoundingRadius * 2f + 40f;
+        var axial = _ship.Bvh.RaycastFirstPlate(c.Origin, c.Axis, CloudTMin, maxRange);
+
+        int nRays = Math.Clamp((int)MathF.Round(8f + 6f * MathF.Log10(1f + c.EnergyJ / 1000f)), 8, 32);
+        float eRay = c.EnergyJ / nRays;
+        float fragPen = MathF.Max(1f, HypervelocityModel.FragmentPerforationLimitMm(MathF.Max(c.LargestMm, 0.2f), c.DensityKgM3,
+            ArmourMaterial.Rha, c.MeanSpeed));
+        float delivered = 0f;
+        for (int i = 0; i < nRays; i++)
+        {
+            var d = ConeDir(c.Axis, c.HalfAngleDeg);
+            float speed = c.MeanSpeed * _rng.Range(0.8f, 1f);
+            delivered += TraceCloudRay(c.Origin, d, speed, eRay, fragPen, c.Time, maxRange);
+        }
+
+        if (axial == null)
+        {
+            _replay.DebrisClouds.Add(Record(c, -1, 0f, 0f, 0f, 0f, 0f, 0f, DebrisCloudOutcome.FlewClear));
+            return;
+        }
+
+        var plate = _ship.Plates[axial.Value.Index];
+        float s = axial.Value.T;
+        var point = c.Origin + c.Axis * s;
+        float cosW = MathF.Max(MathF.Abs(Vector3.Dot(c.Axis, plate.Normal)), MinCos);
+        float tan = MathF.Tan(c.HalfAngleDeg * MathF.PI / 180f);
+        float radius = s * tan + c.RefDiameterMm / 2000f;
+        float eN = delivered * cosW * cosW;
+        float wr = HypervelocityModel.RuptureEnergyJ(plate.Material, plate.ThicknessMm, radius);
+        float vN = c.MeanSpeed * cosW;
+        float fragLim = c.LargestMm > 0f && c.Melt < 1f
+            ? HypervelocityModel.FragmentPerforationLimitMm(c.LargestMm, c.DensityKgM3, plate.Material, vN)
+            : 0f;
+        bool byLoad = eN >= wr;
+        bool byFrag = plate.ThicknessMm <= fragLim;
+        bool perforated = byLoad || byFrag;
+        float tW = c.Time + s / MathF.Max(c.MeanSpeed, 1f);
+        _state.PlateHits[plate.Index]++;
+
+        // Report as an equivalent thickness: what the cloud could tear / crater through (nominal mm → RHA, line of sight).
+        var hm = HypervelocityMaterials.Of(plate.Material);
+        float tLoad = MathF.Sqrt(MathF.Max(eN, 0f) / (HypervelocityModel.RuptureEnergyFactor * hm.YieldMPa * 1e6f * radius)) * 1000f;
+        float cap = MathF.Max(tLoad, fragLim);
+        float rhaK = Materials.Get(plate.Material).RhaFactor;
+        bool fromInside = plate.Kind == PlateKind.Hull && Vector3.Dot(c.Axis, plate.Normal) > 0f;
+        var outcome = !perforated ? DebrisCloudOutcome.Stopped : byLoad ? DebrisCloudOutcome.PerforatedByLoading : DebrisCloudOutcome.PerforatedByFragment;
+        _replay.DebrisClouds.Add(Record(c, plate.Index, s, radius, eN, wr, fragLim, plate.ThicknessMm, outcome));
+
+        float effMm = plate.RhaThicknessMm / cosW, capMm = cap * rhaK / cosW;
+        float angle = MathF.Acos(Math.Clamp(cosW, 0f, 1f)) * 180f / MathF.PI;
+        if (!perforated)
+        {
+            _replay.Events.Add(new ReplayEvent(EventKind.NonPenetration, tW, point, plate.Index, plate.Name, angle, plate.ThicknessMm,
+                effMm, capMm, false, c.MeanSpeed, 0f, "Debris cloud stopped"));
+            return;
+        }
+
+        // Residual cloud: what is left after tearing the plate, wider and with smaller fragments.
+        float eLeft = byLoad ? eN - wr : 0f;
+        if (byFrag) eLeft = MathF.Max(eLeft, delivered * 0.25f * (1f - plate.ThicknessMm / MathF.Max(fragLim, 1e-3f)));
+        float vLeft = c.MassKg > 0f ? MathF.Sqrt(2f * MathF.Max(eLeft, 0f) / c.MassKg) : 0f;
+        _replay.Events.Add(new ReplayEvent(fromInside ? EventKind.Exit : EventKind.Perforation, tW, point, plate.Index, plate.Name, angle,
+            plate.ThicknessMm, effMm, capMm, true, c.MeanSpeed, vLeft,
+            byLoad ? "Debris cloud tore the plate" : "Debris fragment perforated the plate"));
+        if (RecordBreaches)
+        {
+            float hole = MathF.Max(2f * c.LargestMm / 1000f, byLoad ? MathF.Min(radius, 0.5f) : 0f);
+            PlateBreach(plate, point, c.Axis, MathF.Max(hole, c.RefDiameterMm / 1000f), SegmentKind.DebrisCloud);
+        }
+        if (c.Stage + 1 >= MaxDebrisCloudStages || eLeft < 1f || vLeft < 100f) return;
+        SolveDebrisCloud(c with
+        {
+            Stage = c.Stage + 1, Origin = point, Time = tW, PlateIndex = plate.Index,
+            HalfAngleDeg = MathF.Min(c.HalfAngleDeg + 10f, 60f), LargestMm = c.LargestMm * 0.7f, MeanSpeed = vLeft,
+            MaxSpeed = MathF.Max(vLeft, c.MaxSpeed * vLeft / MathF.Max(c.MeanSpeed, 1f)), EnergyJ = eLeft,
+        });
+    }
+
+    private static DebrisCloudRecord Record(in Cloud c, int target, float s, float radius, float eN, float wr, float fragLim, float t,
+        DebrisCloudOutcome outcome) =>
+        new(c.Stage, c.Time, c.Origin, c.Axis, c.PlateIndex, c.Regime, c.HalfAngleDeg, c.FragmentCount, c.MassKg, c.ProjectileMassKg,
+            c.LargestMm, c.Melt, c.PressureGPa, c.MeanSpeed, c.MaxSpeed, c.EnergyJ, target, s, radius, eN, wr, fragLim, t, outcome);
+
+    /// <summary>
+    /// One representative debris track carrying <paramref name="energyJ"/>: damages and loses energy in modules, stops at the
+    /// first plate. Returns the energy that reached a plate (0 if it flew clear or was absorbed).
+    /// </summary>
+    private float TraceCloudRay(Vector3 origin, Vector3 dir, float speed, float energyJ, float penMm, float time, float range)
+    {
+        _ship.Bvh.RaycastAll(origin, dir, CloudTMin, range, _fragHits);
+        float pen = penMm, end = MathF.Min(range, 12f), reached = 0f;
+        for (int i = 0; i < _fragHits.Count; i++)
+        {
+            var hit = _fragHits[i];
+            if (hit.Kind == HitKind.Plate)
+            {
+                end = hit.T;
+                reached = energyJ * pen / penMm;
+                break;
+            }
+            var m = _ship.Modules[hit.Index];
+            float path = hit.TExit - hit.T;
+            float absorb = MathF.Min(m.RhaMmPerMetre * path, pen);
+            float deposited = energyJ * absorb / penMm;
+            DamageModule(hit.Index, MathF.Min(120f, 1f + 0.25f * deposited / 1000f + 0.02f * energyJ / 1000f), time + hit.T / speed, SegmentKind.DebrisCloud);
+            if (RecordBreaches) ModuleBreach(hit.Index, origin + dir * hit.T, 0.02f, SegmentKind.DebrisCloud);
+            pen -= absorb;
+            if (pen <= 1e-4f) { end = hit.T + path * 0.5f; break; }
+            end = MathF.Max(end, hit.TExit);
+        }
+        _replay.Segments.Add(new ReplaySegment(SegmentKind.DebrisCloud, origin, origin + dir * end, time, time + end / MathF.Max(speed, 1f)));
+        return reached;
     }
 
     // ---------------------------------------------------------------- APHE burst
