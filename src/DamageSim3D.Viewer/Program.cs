@@ -15,6 +15,9 @@ if (args.Contains("--gasbench"))
     return rows.All(r => r.Conservation == "exact") ? 0 : 3;
 }
 
+if (args.Contains("--materials-report"))
+    return MaterialsCli.Run(args);
+
 if (args.Contains("--planet") || args.Contains("--planet-screenshot") || args.Contains("--planet-screenshot3d"))
     return PlanetCli.Run(args);
 
@@ -48,7 +51,7 @@ var style = ImGui.GetStyle();
 style.WindowRounding = 4f;
 style.FrameRounding = 3f;
 var backend = new ImGuiSdl3Backend(window, renderer);
-var app = new ViewerApp();
+var app = new ViewerApp(MaterialsCli.FromArgs(args));
 if (screenshot != null)
 {
     if (args.Contains("--classic-demo")) app.PrepareDemo();
@@ -155,6 +158,68 @@ internal static class Smoke
         }
         Console.WriteLine(failures == 0 ? "SMOKE OK" : $"SMOKE FAILED ({failures} failures)");
         return failures == 0 ? 0 : 2;
+    }
+}
+
+/// <summary>
+/// Materials file options:
+///   --materials PATH          resolve the preset ships through the default materials file with PATH (a .json file or a folder of
+///                             them, sorted by file name) laid over it; prints which entry each material used and every fallback
+///   --materials-report [--materials PATH]   headless: prints the database, the preset ships' report and a ship built only
+///                             from caller materials (ceramic and plastic have no entry: shown as fallbacks), then exits
+/// </summary>
+internal static class MaterialsCli
+{
+    public static MaterialDatabase? FromArgs(string[] args)
+    {
+        int i = Array.IndexOf(args, "--materials");
+        if (i < 0 || i + 1 >= args.Length) return null;
+        string path = args[i + 1];
+        var log = (MaterialLogMessage m) => Console.WriteLine("materials: " + m);
+        var mod = Directory.Exists(path) ? MaterialDatabase.LoadDirectory(path) : MaterialDatabase.Load(path);
+        return MaterialDatabase.Default.Overlay(mod).WithLog(m => { if (m.Level == MaterialLogLevel.Warning) log(m); });
+    }
+
+    public static void PrintReport(MaterialDatabase db, IEnumerable<ShipModel> ships)
+    {
+        Console.WriteLine($"Materials: {db}");
+        foreach (var ship in ships)
+        {
+            Console.WriteLine($"  {ship.Spec.Name}:");
+            foreach (var line in ship.MaterialReport.Lines()) Console.WriteLine("    " + line);
+            int n = ship.MaterialReport.Fallbacks.Count;
+            Console.WriteLine(n == 0 ? "    no fallbacks" : $"    {n} FALLBACK(S) to the profile derivation");
+        }
+    }
+
+    public static int Run(string[] args)
+    {
+        var db = FromArgs(args) ?? MaterialDatabase.Default;
+        foreach (var e in db.Entries) Console.WriteLine($"entry {e.Id,-18} aliases [{string.Join(", ", e.Aliases)}] from {string.Join(" + ", e.Files)}");
+        PrintReport(db, ShipPresets.All.Select(s => ShipLayout3DBuilder.Build(s, db)));
+        var x = ShipPresets.Xerxes();
+        var table = new Dictionary<string, MaterialSpec>
+        {
+            ["armor:stainless-steel"] = new("armor:stainless-steel", 7900, 500, 16.3, 1673, 215e6, 505e6, 201, 0.6),
+            ["ceramic"] = new("ceramic", 3950, 880, 30, 2345, 300e6, 300e6, 1400),
+            ["plastic"] = new("plastic", 1175, 1500, 0.2, 430, 50e6, 65e6, 20, 0.05),
+            ["steel"] = new("steel", 7850, 486, 50, 1723, 250e6, 400e6, 116),
+        };
+        var demo = x with
+        {
+            Name = "Caller-material demo",
+            Armour = ArmourSpec.Uniform(ZoneArmour.Layered(ArmourLayer.Ref("ceramic", 15f), ArmourLayer.Ref("armor:stainless-steel", 40f, 0.2f))),
+            Components = x.Components.Select(c => c with { MaterialKey = c.Category == ComponentCategory.Bridge ? "plastic" : "steel" }).ToList(),
+            BulkheadMaterialKey = "steel",
+            Materials = table,
+        };
+        var ship = ShipLayout3DBuilder.Build(demo, db);
+        PrintReport(db, new[] { ship });
+        var round = new ProjectileSpec("30 mm W AP", WarheadType.AP, 30f, 1.2f, 1500f) { MaterialKey = "tungsten" };
+        var r = new BallisticSolver3D().Fire(ship, new ShipDamageState(ship), new ShotRequest(round, 90f, 0f, Vector3.Zero, 1));
+        Console.WriteLine($"  shot: {r.Verdict}, projectile material hash {r.ProjectileMaterialHash:X16}");
+        Console.WriteLine($"  after the shot: {ship.MaterialReport.Uses.Last()}");
+        return 0;
     }
 }
 

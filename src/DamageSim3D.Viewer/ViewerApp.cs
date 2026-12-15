@@ -56,9 +56,13 @@ public sealed class ViewerApp
     public IReadOnlyList<HitReplay3D> LastBatch => _batch;
     public GasFireSim Gas => _gas;
 
-    public ViewerApp()
+    public ViewerApp(MaterialDatabase? materials = null)
     {
-        _ships = _specs.Select(ShipLayout3DBuilder.Build).ToArray();
+        // With --materials the ships resolve through the default file plus the given file / folder; the report (which entry
+        // each material used, every fallback) is printed so fallbacks are never silent.
+        _ships = materials == null ? _specs.Select(ShipLayout3DBuilder.Build).ToArray()
+            : _specs.Select(s => ShipLayout3DBuilder.Build(s, materials)).ToArray();
+        if (materials != null) MaterialsCli.PrintReport(materials, _ships);
         _state = new ShipDamageState(Ship);
         _gas = new GasFireSim(Ship);
         // JIT warm-up on throwaway states so the first displayed solve time is representative.
