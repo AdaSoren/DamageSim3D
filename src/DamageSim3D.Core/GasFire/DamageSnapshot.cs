@@ -1,0 +1,341 @@
+using System.Numerics;
+using System.Reflection;
+using DamageSim3D.Core.Ballistics;
+using DamageSim3D.Core.Model;
+
+namespace DamageSim3D.Core.GasFire;
+
+/// <summary>Options for <see cref="DamageSession.SaveSnapshot"/>.</summary>
+public sealed record SnapshotOptions
+{
+    /// <summary>
+    /// Also store the gas / fire event log (at most 512 entries with text notes; display only, never read by the physics).
+    /// Off by default: a loaded session then starts with an empty event log.
+    /// </summary>
+    public bool IncludeGasEvents { get; init; }
+
+    public static SnapshotOptions Default { get; } = new();
+}
+
+/// <summary>Header facts of a snapshot, readable without loading it (<see cref="DamageSnapshot.TryReadInfo"/>).</summary>
+public readonly record struct SnapshotInfo(int Version, ulong ModelFingerprint, ulong ConfigFingerprint, bool Adaptive, bool HasGasEvents,
+    double LastUpdatedS, int SizeBytes);
+
+/// <summary>
+/// Compact binary snapshot of one ship's damage state (see docs/snapshots.md). Little-endian:
+/// <code>
+/// 0  "DS3S"                      magic
+/// 4  u16 format version          (refused when newer than <see cref="FormatVersion"/>)
+/// 6  u16 flags                   1 adaptive gas/fire state present, 2 gas event log present, 4 body is deflate-compressed
+/// 8  u64 model fingerprint       (<see cref="ModelFingerprint"/>)
+/// 16 u64 gas config fingerprint  (<see cref="ConfigFingerprint"/>)
+/// 24 f64 LastUpdatedS            game time the state is current to
+/// 32 u32 raw body length
+/// 36 u32 stored body length
+/// 40 u64 FNV-1a 64 of the stored body
+/// 48 body: f64 clock origin, damage state, gas / fire state (varints, raw floats/doubles)
+/// </code>
+/// Loading checks magic, version, lengths, checksum and both fingerprints and returns a reason instead of throwing.
+/// </summary>
+public static class DamageSnapshot
+{
+    public const int FormatVersion = 1;
+    internal static ReadOnlySpan<byte> Magic => "DS3S"u8;
+    internal const int HeaderSize = 48;
+    internal const ushort FlagAdaptive = 1, FlagGasEvents = 2, FlagDeflate = 4;
+    private const int MaxBodyBytes = 64 << 20;
+
+    /// <summary>
+    /// Fingerprint of the built ship model: spec name and dimensions, every plate (corners, kind, zone, material, thickness),
+    /// every module (id, category, mass, HP, box, compartment), bulkhead stations and hull vertices. A snapshot only loads
+    /// into a model with the same fingerprint.
+    /// </summary>
+    public static ulong ModelFingerprint(ShipModel ship)
+    {
+        var h = new Fnv();
+        var s = ship.Spec;
+        h.Add(s.Name); h.Add(s.LengthM); h.Add(s.BeamM);
+        h.Add(ship.Plates.Count);
+        foreach (var p in ship.Plates)
+        {
+            h.Add(p.A); h.Add(p.B); h.Add(p.C); h.Add((int)p.Kind); h.Add((int)p.Zone); h.Add((int)p.Material); h.Add(p.ThicknessMm);
+        }
+        h.Add(ship.Modules.Count);
+        foreach (var m in ship.Modules)
+        {
+            h.Add(m.Id); h.Add((int)m.Category); h.Add(m.Spec.MassKg); h.Add(m.MaxHp); h.Add(m.Box.Min); h.Add(m.Box.Max); h.Add((int)m.Compartment);
+        }
+        h.Add(ship.BulkheadStations.Count);
+        foreach (float x in ship.BulkheadStations) h.Add(x);
+        h.Add(ship.HullVertices.Count);
+        foreach (var v in ship.HullVertices) h.Add(v);
+        return h.Value;
+    }
+
+    /// <summary>Fingerprint of every public field of a gas / fire config (sorted by name), so tuning changes are detected.</summary>
+    public static ulong ConfigFingerprint(GasFireConfig config)
+    {
+        var h = new Fnv();
+        foreach (var f in typeof(GasFireConfig).GetFields(BindingFlags.Public | BindingFlags.Instance).OrderBy(f => f.Name, StringComparer.Ordinal))
+        {
+            h.Add(f.Name);
+            switch (f.GetValue(config))
+            {
+                case double d: h.Add(BitConverter.DoubleToInt64Bits(d)); break;
+                case float x: h.Add(x); break;
+                case int i: h.Add(i); break;
+                case bool b: h.Add(b ? 1 : 0); break;
+                case var o: h.Add(o?.ToString() ?? ""); break;
+            }
+        }
+        return h.Value;
+    }
+
+    /// <summary>Reads and checks the header (magic, version, lengths, checksum): fingerprints and clock without unpacking the body.</summary>
+    public static bool TryReadInfo(ReadOnlySpan<byte> data, out SnapshotInfo info, out string error)
+    {
+        info = default;
+        if (!TryCheckHeader(data, out int version, out ushort flags, out error)) return false;
+        info = new SnapshotInfo(version, BitConverter.ToUInt64(data.Slice(8, 8)), BitConverter.ToUInt64(data.Slice(16, 8)),
+            (flags & FlagAdaptive) != 0, (flags & FlagGasEvents) != 0, BitConverter.ToDouble(data.Slice(24, 8)), data.Length);
+        return true;
+    }
+
+    internal static bool TryCheckHeader(ReadOnlySpan<byte> data, out int version, out ushort flags, out string error)
+    {
+        version = 0; flags = 0;
+        if (data.Length < 4 || !data[..4].SequenceEqual(Magic))
+        {
+            error = "not a DamageSim3D snapshot (bad magic)";
+            return false;
+        }
+        if (data.Length < 8)
+        {
+            error = "snapshot is truncated (no header)";
+            return false;
+        }
+        version = BitConverter.ToUInt16(data.Slice(4, 2));
+        flags = BitConverter.ToUInt16(data.Slice(6, 2));
+        if (version > FormatVersion)
+        {
+            error = $"snapshot format version {version} is newer than this build supports ({FormatVersion})";
+            return false;
+        }
+        if (version < 1)
+        {
+            error = $"unknown snapshot format version {version}";
+            return false;
+        }
+        if (data.Length < HeaderSize)
+        {
+            error = "snapshot is truncated (short header)";
+            return false;
+        }
+        if ((flags & ~(FlagAdaptive | FlagGasEvents | FlagDeflate)) != 0)
+        {
+            error = $"unknown snapshot flags 0x{flags:X4}";
+            return false;
+        }
+        uint raw = BitConverter.ToUInt32(data.Slice(32, 4)), stored = BitConverter.ToUInt32(data.Slice(36, 4));
+        if (stored != data.Length - HeaderSize)
+        {
+            error = $"snapshot length mismatch (header says {stored} body bytes, have {data.Length - HeaderSize})";
+            return false;
+        }
+        if (raw > MaxBodyBytes || ((flags & FlagDeflate) == 0 && raw != stored))
+        {
+            error = $"snapshot body length {raw} is invalid";
+            return false;
+        }
+        if (BitConverter.ToUInt64(data.Slice(40, 8)) != Fnv.Hash(data[HeaderSize..]))
+        {
+            error = "snapshot checksum mismatch (corrupted data)";
+            return false;
+        }
+        error = "";
+        return true;
+    }
+
+    internal static byte[] Wrap(ushort flags, ulong model, ulong config, double lastUpdatedS, ReadOnlySpan<byte> body)
+    {
+        using var packed = new MemoryStream();
+        using (var z = new System.IO.Compression.DeflateStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            z.Write(body);
+        bool deflate = packed.Length < body.Length;
+        ReadOnlySpan<byte> stored = deflate ? packed.GetBuffer().AsSpan(0, (int)packed.Length) : body;
+        if (deflate) flags |= FlagDeflate;
+        var buf = new byte[HeaderSize + stored.Length];
+        Magic.CopyTo(buf);
+        BitConverter.TryWriteBytes(buf.AsSpan(4, 2), (ushort)FormatVersion);
+        BitConverter.TryWriteBytes(buf.AsSpan(6, 2), flags);
+        BitConverter.TryWriteBytes(buf.AsSpan(8, 8), model);
+        BitConverter.TryWriteBytes(buf.AsSpan(16, 8), config);
+        BitConverter.TryWriteBytes(buf.AsSpan(24, 8), lastUpdatedS);
+        BitConverter.TryWriteBytes(buf.AsSpan(32, 4), (uint)body.Length);
+        BitConverter.TryWriteBytes(buf.AsSpan(36, 4), (uint)stored.Length);
+        BitConverter.TryWriteBytes(buf.AsSpan(40, 8), Fnv.Hash(stored));
+        stored.CopyTo(buf.AsSpan(HeaderSize));
+        return buf;
+    }
+
+    /// <summary>The raw body of a snapshot whose header has been checked.</summary>
+    internal static byte[] Unwrap(ReadOnlySpan<byte> data)
+    {
+        ushort flags = BitConverter.ToUInt16(data.Slice(6, 2));
+        int raw = (int)BitConverter.ToUInt32(data.Slice(32, 4));
+        var stored = data[HeaderSize..].ToArray();
+        if ((flags & FlagDeflate) == 0) return stored;
+        var body = new byte[raw];
+        using var z = new System.IO.Compression.DeflateStream(new MemoryStream(stored), System.IO.Compression.CompressionMode.Decompress);
+        int got = 0;
+        while (got < raw)
+        {
+            int n = z.Read(body, got, raw - got);
+            if (n == 0) throw new SnapshotFormatException("snapshot body is truncated");
+            got += n;
+        }
+        if (z.Read(new byte[1], 0, 1) != 0) throw new SnapshotFormatException("snapshot body is longer than its header says");
+        return body;
+    }
+
+    internal static void WriteDamageState(BinaryWriter w, ShipModel ship, ShipDamageState s)
+    {
+        int n = s.Hp.Length;
+        SnapshotIO.WriteVarLong(w, n);
+        foreach (float hp in s.Hp) w.Write(hp);
+        bool maxDiffers = false;
+        for (int i = 0; i < n; i++) maxDiffers |= BitConverter.SingleToInt32Bits(s.MaxHp[i]) != BitConverter.SingleToInt32Bits(ship.Modules[i].MaxHp);
+        w.Write(maxDiffers);
+        if (maxDiffers) foreach (float m in s.MaxHp) w.Write(m);
+        SnapshotIO.WriteBits(w, s.OnFire);
+        SnapshotIO.WriteBits(w, s.Leaking);
+        SnapshotIO.WriteBits(w, s.Detonated);
+        // Plate damage is a hit counter per plate (the model does not thin plates); stored sparsely.
+        SnapshotIO.WriteVarLong(w, s.PlateHits.Length);
+        int nz = s.PlateHits.Count(x => x != 0);
+        SnapshotIO.WriteVarLong(w, nz);
+        int last = 0;
+        for (int i = 0; i < s.PlateHits.Length; i++)
+        {
+            if (s.PlateHits[i] == 0) continue;
+            SnapshotIO.WriteVarLong(w, i - last);
+            SnapshotIO.WriteVarLong(w, s.PlateHits[i]);
+            last = i;
+        }
+        SnapshotIO.WriteVarLong(w, s.ShotsFired);
+    }
+
+    internal static void ReadDamageState(BinaryReader r, ShipDamageState s)
+    {
+        int n = SnapshotIO.ReadVarInt(r);
+        if (n != s.Hp.Length) throw new SnapshotFormatException($"module count {n} does not match this ship ({s.Hp.Length})");
+        for (int i = 0; i < n; i++) s.Hp[i] = r.ReadSingle();
+        if (r.ReadBoolean()) for (int i = 0; i < n; i++) s.MaxHp[i] = r.ReadSingle();
+        SnapshotIO.ReadBits(r, s.OnFire);
+        SnapshotIO.ReadBits(r, s.Leaking);
+        SnapshotIO.ReadBits(r, s.Detonated);
+        int np = SnapshotIO.ReadVarInt(r);
+        if (np != s.PlateHits.Length) throw new SnapshotFormatException($"plate count {np} does not match this ship ({s.PlateHits.Length})");
+        int nz = SnapshotIO.ReadCount(r, np);
+        int idx = 0;
+        for (int k = 0; k < nz; k++)
+        {
+            idx += SnapshotIO.ReadVarInt(r);
+            if (idx < 0 || idx >= np) throw new SnapshotFormatException("plate index out of range");
+            s.PlateHits[idx] = SnapshotIO.ReadVarInt(r);
+        }
+        s.ShotsFired = SnapshotIO.ReadVarInt(r);
+    }
+
+    /// <summary>64-bit FNV-1a.</summary>
+    internal struct Fnv
+    {
+        private const ulong Offset = 14695981039346656037UL, Prime = 1099511628211UL;
+        private ulong _h;
+        private bool _started;
+
+        public readonly ulong Value => _started ? _h : Offset;
+
+        public void Add(ReadOnlySpan<byte> bytes)
+        {
+            if (!_started) { _h = Offset; _started = true; }
+            foreach (byte b in bytes) { _h ^= b; _h *= Prime; }
+        }
+
+        public void Add(long v) { Span<byte> b = stackalloc byte[8]; BitConverter.TryWriteBytes(b, v); Add(b); }
+        public void Add(int v) { Span<byte> b = stackalloc byte[4]; BitConverter.TryWriteBytes(b, v); Add(b); }
+        public void Add(float v) => Add(BitConverter.SingleToInt32Bits(v));
+        public void Add(Vector3 v) { Add(v.X); Add(v.Y); Add(v.Z); }
+        public void Add(string s) { Add(s.Length); Add(System.Text.Encoding.UTF8.GetBytes(s)); }
+
+        public static ulong Hash(ReadOnlySpan<byte> data)
+        {
+            var f = new Fnv();
+            f.Add(data);
+            return f.Value;
+        }
+    }
+}
+
+/// <summary>Little helpers for the snapshot payload: zig-zag varints, bit sets, vectors, bounded counts.</summary>
+internal static class SnapshotIO
+{
+    public static void WriteVarLong(BinaryWriter w, long v)
+    {
+        ulong z = (ulong)((v << 1) ^ (v >> 63));
+        while (z >= 0x80) { w.Write((byte)(z | 0x80)); z >>= 7; }
+        w.Write((byte)z);
+    }
+
+    public static long ReadVarLong(BinaryReader r)
+    {
+        ulong z = 0;
+        for (int shift = 0; ; shift += 7)
+        {
+            if (shift > 63) throw new SnapshotFormatException("malformed varint");
+            byte b = r.ReadByte();
+            z |= (ulong)(b & 0x7F) << shift;
+            if (b < 0x80) break;
+        }
+        return (long)(z >> 1) ^ -(long)(z & 1);
+    }
+
+    public static int ReadVarInt(BinaryReader r)
+    {
+        long v = ReadVarLong(r);
+        if (v < int.MinValue || v > int.MaxValue) throw new SnapshotFormatException("value out of range");
+        return (int)v;
+    }
+
+    public static int ReadCount(BinaryReader r, int max)
+    {
+        int n = ReadVarInt(r);
+        if (n < 0 || n > max) throw new SnapshotFormatException($"count {n} out of range (max {max})");
+        return n;
+    }
+
+    public static void WriteBits(BinaryWriter w, bool[] bits)
+    {
+        WriteVarLong(w, bits.Length);
+        for (int i = 0; i < bits.Length; i += 8)
+        {
+            byte b = 0;
+            for (int k = 0; k < 8 && i + k < bits.Length; k++) if (bits[i + k]) b |= (byte)(1 << k);
+            w.Write(b);
+        }
+    }
+
+    public static void ReadBits(BinaryReader r, bool[] bits)
+    {
+        int n = ReadVarInt(r);
+        if (n != bits.Length) throw new SnapshotFormatException($"flag array length {n} does not match this ship ({bits.Length})");
+        for (int i = 0; i < n; i += 8)
+        {
+            byte b = r.ReadByte();
+            for (int k = 0; k < 8 && i + k < n; k++) bits[i + k] = (b & (1 << k)) != 0;
+        }
+    }
+
+    public static void WriteVector(BinaryWriter w, Vector3 v) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
+    public static Vector3 ReadVector(BinaryReader r) => new(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+}

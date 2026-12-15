@@ -112,5 +112,34 @@ public sealed class GasFireConfig
     /// <summary>A patch may merge regardless of speed once its block is this close to vacuum (Pa).</summary>
     public double MergeLowPressure = 2000;
 
+    // ---- elapsed-time catch-up (GasFireSim.CatchUpTo / DamageSession.AdvanceTo); not used by the fixed Step()
+    /// <summary>
+    /// Big catch-up steps are at most this fraction of the shortest flow time constant (mass ÷ flow of any hole or block,
+    /// tank ullage ÷ liquid outflow). Smaller is more accurate and slower.
+    /// </summary>
+    public double CatchUpAccuracy = 0.1;
+    /// <summary>Longest big catch-up step, in <see cref="Dt"/> ticks (a power of two; 4096 × 20 ms ≈ 82 s).</summary>
+    public int CatchUpMaxStepTicks = 4096;
+    /// <summary>
+    /// During a catch-up, a fine patch that is this old (s), has no fire, no ignition kernel and no cell at or above the
+    /// ignition temperature is folded back into its coarse block, even if it has not fully evened out yet.
+    /// </summary>
+    public double CatchUpSettleAfter = 20;
+    /// <summary>During a catch-up, a vent plume older than this (s) is retired; the leak continues at coarse level.</summary>
+    public double CatchUpPlumeMaxAge = 20;
+    /// <summary>
+    /// Steady fires: after this long (s) since the last hit or ignition, a catch-up samples the fire's burn and damage rates over
+    /// <see cref="CatchUpFireSampleTicks"/> fixed steps, then extrapolates them over one big step.
+    /// </summary>
+    public double CatchUpFireAfter = 10;
+    public int CatchUpFireSampleTicks = 50;
+    /// <summary>
+    /// A steady-fire big step is at most this fraction of the time the block's spare O₂ lasts at its sampled net decline,
+    /// or the patch's fuel at the sampled burn rate.
+    /// </summary>
+    public double CatchUpFireAccuracy = 0.05;
+    /// <summary>Longest steady-fire big step, in ticks (a power of two; 1024 × 20 ms ≈ 20 s).</summary>
+    public int CatchUpFireMaxStepTicks = 1024;
+
     public GasFireConfig Clone() => (GasFireConfig)MemberwiseClone();
 }

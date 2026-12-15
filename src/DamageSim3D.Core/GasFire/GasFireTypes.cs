@@ -141,6 +141,10 @@ public sealed class FinePatch
     public int BurningCells { get; internal set; }
     public bool HadFire { get; internal set; }
     internal int ExtinguishStarved, ExtinguishBlown, ExtinguishBurnedOut;
+    /// <summary>Fuel and O₂ burned in this patch since the catch-up's fire-rate sampling window started.</summary>
+    internal long WinFuel, WinO2;
+    /// <summary>Block O₂ (cells + remainder) when the sampling window started.</summary>
+    internal long WinStartO2;
 
     public ReadOnlySpan<FineCell> CellSpan => Cells.AsSpan(0, Count);
     public ref FineCell Cell(int i) => ref Cells[i];
@@ -209,6 +213,8 @@ internal sealed class RouteCache
     public int TotalExposed;
     public Vector3 MouthPos;
     public float MouthRadius, BfsMouthRadius = -1;
+    /// <summary>Mouth position the cached BFS was built from (kept so a snapshot can rebuild the exact same layering).</summary>
+    public Vector3 BfsMouthPos;
     public int MouthCount;
 }
 
@@ -308,6 +314,10 @@ public sealed class GasFireStats
     public int ActiveFineBlocks, PatchCells, PlumeCells, Patches, Plumes, ActiveHoles, Holes, BurningCells;
     public int PeakActiveFineBlocks;
     public long Steps;
+    /// <summary>Big coarse steps taken by elapsed-time catch-ups (<see cref="GasFireSim.CatchUpTo"/>).</summary>
+    public long MacroSteps;
+    /// <summary>Steady-fire big steps taken by elapsed-time catch-ups.</summary>
+    public long FireMacroSteps;
     public double LastStepMicroseconds, TotalStepMicroseconds, MaxStepMicroseconds;
     public int Ignitions, Starved, BlownOut, BurnedOut;
     public double FireDamageHp;

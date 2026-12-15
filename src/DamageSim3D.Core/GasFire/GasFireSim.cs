@@ -32,7 +32,7 @@ namespace DamageSim3D.Core.GasFire;
 ///
 /// Deterministic: no RNG, fixed iteration order, fixed time step.
 /// </summary>
-public sealed class GasFireSim
+public sealed partial class GasFireSim
 {
     private static readonly (int X, int Y, int Z)[] Dirs = { (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1) };
     public const int SpaceCount = 5;
@@ -45,6 +45,12 @@ public sealed class GasFireSim
     public GasFireLedger Ledger { get; } = new();
     public GasFireStats Stats { get; } = new();
     public double Time { get; private set; }
+
+    /// <summary>
+    /// Simulated time in whole <see cref="GasFireConfig.Dt"/> ticks. <see cref="Step"/> adds one; an elapsed-time catch-up
+    /// (<see cref="CatchUpTo"/>) may add many at once. The catch-up clock works in ticks so that it never drifts.
+    /// </summary>
+    public long Tick { get; private set; }
 
     /// <summary>True while anything can still change: an active hole, a fine patch or a plume.</summary>
     public bool IsActive => _activeHoles > 0 || _patchCount > 0 || _plumeCount > 0;
@@ -79,6 +85,7 @@ public sealed class GasFireSim
         _fireDamage = new double[ship.Modules.Count];
         _moduleBurning = new bool[ship.Modules.Count];
         _moduleOpened = new bool[ship.Modules.Count];
+        _winDamage = new double[ship.Modules.Count];
         BuildBlocks();
         foreach (var b in _blocks)
         {
@@ -88,6 +95,7 @@ public sealed class GasFireSim
             Refresh(b);
             b.InitialPressure = b.Pressure;
         }
+        CaptureBaseline();
     }
 
     // ================================================================ construction
@@ -413,6 +421,8 @@ public sealed class GasFireSim
     /// <summary>Feeds one shot's breaches and fuel-fire events into the simulation.</summary>
     public void ApplyShot(HitReplay3D replay, ShipDamageState? state = null)
     {
+        _lastShotTime = Time;
+        ResetFireWindow();
         var breaches = replay.HasBreaches ? replay.Breaches : null;
         if (breaches != null)
         {
@@ -574,6 +584,7 @@ public sealed class GasFireSim
         if (!IsActive)
         {
             Time += dt;
+            Tick++;
             Stats.LastStepMicroseconds = 0;
             return;
         }
@@ -599,7 +610,7 @@ public sealed class GasFireSim
                 if (Math.Abs(pa - pb) < Config.HoleSettlePressure * 2) continue;
                 SetActive(h, true);
             }
-            FlowHole(h, dt);
+            FlowHole(h, dt, false);
         }
         for (int i = 0; i < _holes.Count; i++)
             if (_holes[i].Plume != null) AdvectPlume(_holes[i], dt);
@@ -651,6 +662,8 @@ public sealed class GasFireSim
         if (state != null) SyncFireFlags(state);
 
         Time += dt;
+        Tick++;
+        _winTicks++;
         Stats.Steps++;
         double us = Stopwatch.GetElapsedTime(t0).TotalMilliseconds * 1000.0;
         Stats.LastStepMicroseconds = us;
@@ -703,7 +716,13 @@ public sealed class GasFireSim
         return k * Math.Sqrt(Math.Max(term, 0));
     }
 
-    private void FlowHole(Hole h, double dt)
+    /// <summary>
+    /// Flow through one hole over <paramref name="dt"/>. The fixed step (<paramref name="macro"/> false) moves
+    /// min(ṁ·dt, 45 % of the equalising mass). A catch-up macro step (only ever taken while no fine blocks exist and the step
+    /// is a small fraction of every flow time constant) uses the exponential form x_eq·(1 − e^(−ṁ·dt/x_eq)), which is exact
+    /// for choked venting to vacuum, and never opens a vent plume.
+    /// </summary>
+    private void FlowHole(Hole h, double dt, bool macro)
     {
         var cfg = Config;
         var a = _blocks[h.BlockA];
@@ -725,8 +744,10 @@ public sealed class GasFireSim
         double fl = 0;
         if (Math.Abs(dp) > 1.0)
         {
-            EnsureRoot(upRoute, up, upPos);
-            double tUp = upRoute.Root >= 0 ? up.Patch!.Cells[upRoute.Root].T : up.T;
+            // Big catch-up steps move gas between coarse remainders only: a large pulse forced through fine cells would
+            // flood them; the cells exchange with the remainder in the fixed steps that follow.
+            if (!macro) EnsureRoot(upRoute, up, upPos);
+            double tUp = !macro && upRoute.Root >= 0 ? up.Patch!.Cells[upRoute.Root].T : up.T;
             double pUp = Math.Max(pA, pB), pDown = Math.Min(pA, pB);
             if (up.IsFuelTank) fl = Math.Clamp(GasUnits.ToKg(up.TotalFuel) / cfg.FuelDensity / up.InternalVolume, 0, 0.95);
             double mdot = Orifice(cfg.Cd * h.Area * (1 - fl), pUp, tUp, pDown);
@@ -734,18 +755,31 @@ public sealed class GasFireSim
             double kU = GasUnits.R * up.MeanTemperature / up.GasVolume;
             double xEq = down == null ? GasUnits.ToKg(up.TotalGas) : (pUp - pDown) / (kU + GasUnits.R * down.MeanTemperature / down.GasVolume);
             double rhoU = pUp / (GasUnits.R * tUp);
-            double m = Math.Min(mdot * dt, cfg.MaxEqualiseFraction * Math.Max(xEq, 0));
+            double m = macro
+                ? (xEq > 0 && mdot > 0 ? xEq * (1 - Math.Exp(-mdot * dt / xEq)) : 0)
+                : Math.Min(mdot * dt, cfg.MaxEqualiseFraction * Math.Max(xEq, 0));
             long mu = GasUnits.ToUnits(m);
-            if (mu > 0) pkt = Drain(up, upRoute, mu, dt);
+            if (mu > 0)
+            {
+                if (macro) GasOps.Take(ref up.O2, ref up.Inert, up.T, mu, ref pkt);
+                else pkt = Drain(up, upRoute, mu, dt);
+            }
             Bump(up, -pkt.Gas);
             h.ExitSpeed = Math.Min(Math.Sqrt(GasUnits.Gamma * GasUnits.R * tUp), mdot / Math.Max(rhoU * cfg.Cd * h.Area, 1e-9));
-            if (pkt.Gas > 0) MarkMouthSpeed(up, upRoute, (float)h.ExitSpeed);
+            if (pkt.Gas > 0 && !macro) MarkMouthSpeed(up, upRoute, (float)h.ExitSpeed);
 
             // Liquid fuel pushed out of a pressurised tank.
             if (fl > 0 && pUp - pDown > 1000)
             {
                 double fkg = cfg.CdLiquid * h.Area * fl * Math.Sqrt(2 * cfg.FuelDensity * (pUp - pDown)) * dt;
-                pkt.Fuel += TakeFuel(up, upRoute, GasUnits.ToUnits(fkg));
+                long want = GasUnits.ToUnits(fkg);
+                if (macro)
+                {
+                    long got = Math.Min(want, up.Fuel);
+                    up.Fuel -= got;
+                    pkt.Fuel += got;
+                }
+                else pkt.Fuel += TakeFuel(up, upRoute, want);
                 Bump(up, 0, -pkt.Fuel);
             }
         }
@@ -755,9 +789,10 @@ public sealed class GasFireSim
 
         double flow = GasUnits.ToKg(pkt.Total) / dt;
         if (h.Plume != null && h.Plume.Sign != sign && !pkt.IsEmpty) RetirePlume(h);
-        if (h.Plume == null && !h.PlumeRetired && flow >= cfg.PlumeMinFlow && SlowTau(h, up) < cfg.PlumeSlowTau) CreatePlume(h, sign);
+        if (!macro && h.Plume == null && !h.PlumeRetired && flow >= cfg.PlumeMinFlow && SlowTau(h, up) < cfg.PlumeSlowTau) CreatePlume(h, sign);
 
         if (h.Plume != null) Inject(h.Plume, ref pkt);
+        else if (!pkt.IsEmpty && macro) DeliverCoarse(down, ref pkt);
         else if (!pkt.IsEmpty) Deliver(down, downRoute, downPos, ref pkt);
 
         if (Math.Abs(dp) < cfg.HoleSettlePressure && h.FuelFlow == 0 && h.Plume == null) SetActive(h, false);
@@ -798,6 +833,21 @@ public sealed class GasFireSim
         long r = Math.Min(want - got, b.Fuel);
         b.Fuel -= r; got += r;
         return got;
+    }
+
+    /// <summary>Delivers a packet into a block's coarse remainder (or vacuum), bypassing fine cells (big catch-up steps).</summary>
+    private void DeliverCoarse(CoarseBlock? down, ref GasPacket pkt)
+    {
+        if (down == null)
+        {
+            Ledger.VentedO2 += pkt.O2; Ledger.VentedInert += pkt.Inert; Ledger.VentedFuel += pkt.Fuel;
+            pkt = default;
+            return;
+        }
+        Bump(down, pkt.Gas, pkt.Fuel);
+        down.Fuel += pkt.Fuel;
+        GasOps.Put(ref down.O2, ref down.Inert, ref down.T, pkt);
+        pkt = default;
     }
 
     private void Deliver(CoarseBlock? down, RouteCache downRoute, Vector3 pos, ref GasPacket pkt)
@@ -881,6 +931,7 @@ public sealed class GasFireSim
         if (p == null || (rc.Version == p.Version && rc.BfsMouthRadius == rc.MouthRadius)) return;
         rc.Version = p.Version;
         rc.BfsMouthRadius = rc.MouthRadius;
+        rc.BfsMouthPos = rc.MouthPos;
         int n = p.Count;
         int root = rc.Root;
         if (rc.Dist.Length < n) { rc.Dist = new int[Math.Max(n, rc.Dist.Length * 2)]; rc.Order = new int[rc.Dist.Length]; }
@@ -1340,6 +1391,7 @@ public sealed class GasFireSim
                 {
                     c.Fuel -= fb; c.O2 -= o2n; c.Inert += fb + o2n;
                     Ledger.BurnedFuel += fb; Ledger.BurnedO2 += o2n; Ledger.ProducedInert += fb + o2n;
+                    p.WinFuel += fb; p.WinO2 += o2n;
                     double fkg = GasUnits.ToKg(fb);
                     double gkg = GasUnits.ToKg(c.O2 + c.Inert);
                     c.T = Math.Min(cfg.FlameTemperatureCap, c.T + fkg * cfg.FuelHeatOfCombustion * cfg.HeatRetainedFraction / (gkg * GasUnits.Cv));
@@ -1413,6 +1465,7 @@ public sealed class GasFireSim
             if (before <= 0f) continue;
             float after = MathF.Max(0f, before - (float)dmg);
             state.Hp[m] = after;
+            _winDamage[m] += before - after;
             Stats.FireDamageHp += before - after;
             if (after <= 0f)
                 AddEvent(GasFireEventKind.ModuleDestroyedByFire, SpaceCount + m, Ship.Modules[m].Box.Center, $"{Ship.Modules[m].Name} destroyed by fire");
