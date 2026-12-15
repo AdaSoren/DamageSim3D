@@ -167,6 +167,9 @@ internal static class Smoke
 ///   --planet-screenshot out.png [--preset X]   cross-section when the crater froze (top) and after the settle (bottom)
 ///   --planet-screenshot3d out.png [--preset X] CPU ray-cast 3D views: out-cutaway.png (at the freeze), out-settled.png,
 ///                                              out-earth.png (whole Earth, impact site marked) [--width N]
+///   --colonies sample|file.json          assess colonies after the run: prints a table per colony, and with
+///                                        --planet-screenshot3d marks them (coloured by damage) on the settled cut-away
+///                                        and the whole-Earth view. JSON format: see ColonyFile in the core library.
 /// </summary>
 internal static class PlanetCli
 {
@@ -182,6 +185,11 @@ internal static class PlanetCli
             if (Arg("--lag") is { } lg) c.TopologyLag = int.Parse(lg);
             if (Arg("--slope") is { } sl) c.SettleSlopeDeg = Num(sl);
             if (Arg("--angle") is { } an) { c.ImpactAngleDeg = Num(an); c.Name += $"@{an}°"; }
+            if (Arg("--colonies") is { } col)
+            {
+                if (col == "sample") c.Colonies = DamageSim3D.Core.Planet.ColonyPresets.Sample();
+                else (c.Colonies, c.ImpactLatitudeDeg, c.ImpactLongitudeDeg) = DamageSim3D.Core.Planet.ColonyFile.Load(col);
+            }
             for (int i = 0; i + 1 < args.Length; i++)
             {
                 if (args[i] != "--set") continue;
@@ -235,6 +243,17 @@ internal static class PlanetCli
                 foreach (var line in r.Sim.NegativeHeatReport()) Console.WriteLine(line);
             if (args.Contains("--history"))
                 foreach (var line in DamageSim3D.Core.Planet.PlanetBenchmark.HistoryTable(r.Sim)) Console.WriteLine(line);
+            if (r.Sim.ColonyReports.Count > 0)
+            {
+                var ctx = r.Sim.ColonyContext();
+                var fit = r.Sim.EjectaFit();
+                Console.WriteLine();
+                Console.WriteLine($"COLONIES ({r.Sim.ColonyReports.Count}, assessed in {r.Sim.ColonyEvaluationMs:F2} ms): impact {ctx.Effects.EnergyMt:N0} Mt, crater destroys everything within {ctx.CraterRadiusM / 1000:F2} km " +
+                                  $"(rim zone to {DamageSim3D.Core.Planet.ImpactEffectConstants.RimZoneFactor * ctx.CraterRadiusM / 1000:F2} km); {ctx.Source}; " +
+                                  $"solid ejecta beyond the rim {fit.SimSolidVolumeBeyondRimM3 / 1e9:F2} km³ (ejecta law A = {ctx.Effects.EjectaAmplitudeM4:E2} m⁴, Collins would give {fit.CollinsAmplitudeM4:E2})");
+                foreach (var line in DamageSim3D.Core.Planet.ColonyDamageModel.Table(r.Sim.ColonyReports)) Console.WriteLine(line);
+                foreach (var cr in r.Sim.ColonyReports) Console.WriteLine($"  {cr.Name}: destroyed by kind: {DamageSim3D.Core.Planet.ColonyDamageModel.ByKind(cr)}");
+            }
             if (shot != null && frozen != null)
             {
                 string path = presets.Length > 1 ? Path.ChangeExtension(shot, null) + "-" + name + Path.GetExtension(shot) : shot;
@@ -246,9 +265,11 @@ internal static class PlanetCli
                 var sw3 = System.Diagnostics.Stopwatch.StartNew();
                 DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("cutaway"), frozen3d);
                 var f = r.Sim.FinalCrater;
-                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("settled"), DamageSim3D.Core.Planet.PlanetRender3D.Cutaway(r.Sim, Opt3d(
-                    $"AFTER SETTLING ({cfg.Name.ToUpperInvariant()}): FINAL CRATER {f.DiameterKm:F0} KM ACROSS, {f.DepthM / 1000:F1} KM DEEP; ALL EJECTA LANDED")));
-                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("earth"), DamageSim3D.Core.Planet.PlanetRender3D.Earth(r.Sim, width3d, width3d * 3 / 4, cfg.EffectiveThreads));
+                var settledOpt = Opt3d($"AFTER SETTLING ({cfg.Name.ToUpperInvariant()}): FINAL CRATER {f.DiameterKm:F0} KM ACROSS, {f.DepthM / 1000:F1} KM DEEP; ALL EJECTA LANDED");
+                var colonyReports = r.Sim.ColonyReports.Count > 0 ? r.Sim.ColonyReports : null;
+                settledOpt.Colonies = colonyReports;
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("settled"), DamageSim3D.Core.Planet.PlanetRender3D.Cutaway(r.Sim, settledOpt));
+                DamageSim3D.Core.Planet.PlanetImage.SavePng(Name3d("earth"), DamageSim3D.Core.Planet.PlanetRender3D.Earth(r.Sim, width3d, width3d * 3 / 4, cfg.EffectiveThreads, colonyReports));
                 Console.WriteLine($"Saved 3D views to {Name3d("cutaway")}, {Name3d("settled")}, {Name3d("earth")} ({sw3.Elapsed.TotalSeconds:F1} s)");
             }
             Console.WriteLine();

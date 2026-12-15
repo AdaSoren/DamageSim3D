@@ -15,7 +15,7 @@ namespace DamageSim3D.Core.Planet;
 /// from the bottom).
 /// </para>
 /// </summary>
-public static class PlanetRender3D
+public static partial class PlanetRender3D
 {
     public sealed class Options
     {
@@ -31,6 +31,8 @@ public static class PlanetRender3D
         public bool DrawEjecta = true;
         public string Title = "";
         public int Threads = 6;
+        /// <summary>Colony markers coloured by damage (null or empty: none, and the picture is exactly as without colonies).</summary>
+        public IReadOnlyList<ColonyDamageReport>? Colonies;
     }
 
     // ------------------------------------------------------------------ colours (linear-ish 0..1)
@@ -69,6 +71,7 @@ public static class PlanetRender3D
         if (o.Title.Length > 0) Text.Draw(panel, 16, 14, o.Title, s, (240, 240, 240));
         Text.Draw(panel, 16, 14 + 11 * s, $"SLAB {2 * o.HalfWidthM / 1000:F0} X {2 * o.HalfWidthM / 1000:F0} KM, {o.DepthM / 1000:F0} KM DEEP, QUARTER CUT AWAY. BLOCKS {sim.Config.BlockSize(sim.Config.MaxLevel):F0} M. TRUE SCALE.", s, (190, 190, 200));
         Legend(panel, s, o.DrawEjecta);
+        if (o.Colonies is { Count: > 0 } colonies) panel = DrawColonies(panel, sc, colonies, s);
         return panel;
     }
 
@@ -189,6 +192,13 @@ public static class PlanetRender3D
 
         // A disturbed block is "layered" (counted in its column) unless it holds very little: then it is drawn as haze.
         private bool Layered(int n) => _solid[n] >= 0.08 || _solid[n] + _water[n] >= 0.2;
+
+        /// <summary>Top of the rock or water at (x, y) inside the slab, and whether that point is drawn (in the slab, not cut away).</summary>
+        public bool SurfaceAt(double x, double y, out double z)
+        {
+            z = Math.Max(Height(_hs, x, y), Height(_hw, x, y));
+            return x >= _x0 && x <= _x1 && y >= _y0 && y <= _y1 && !InCut(new V(x, y, z));
+        }
 
         private bool InSlab(V p) => p.X >= _x0 && p.X <= _x1 && p.Y >= _y0 && p.Y <= _y1 && p.Z >= _z0 && p.Z <= _z1;
         private bool InCut(V p) => O.CutQuarter && p.X > Sim.ImpX && p.Y < Sim.ImpY;
@@ -464,6 +474,13 @@ public static class PlanetRender3D
     /// on the top corner of the cut); the impact site is ringed, with a second ring where 90 % of the landed ejecta mass came down.
     /// </summary>
     public static PlanetImage.Panel Earth(PlanetImpactSim sim, int width = 1400, int height = 1100, int threads = 6)
+        => Earth(sim, width, height, threads, null);
+
+    /// <summary>
+    /// <see cref="Earth(PlanetImpactSim, int, int, int)"/> with colony markers coloured by damage on the globe and a regional map
+    /// of the colonies around the impact point (null or empty: exactly the plain picture).
+    /// </summary>
+    public static PlanetImage.Panel Earth(PlanetImpactSim sim, int width, int height, int threads, IReadOnlyList<ColonyDamageReport>? colonies)
     {
         var pl = sim.Planet;
         double R = pl.R;
@@ -563,6 +580,7 @@ public static class PlanetRender3D
         }
         Text.Draw(panel, 16, 14, "WHOLE EARTH, ONE OCTANT CUT AWAY: OCEAN, CRUST, MANTLE, CORE (LAYERED MODEL)", s, (240, 240, 240));
         Text.Draw(panel, 16, 14 + 11 * s, "OCEAN 4 KM, CRUST AND SEDIMENT 7.5 KM: THINNER THAN A PIXEL AT THIS SCALE", s, (190, 190, 200));
+        if (colonies is { Count: > 0 }) panel = DrawColoniesOnEarth(panel, sim, cam, colonies, s);
         return panel;
     }
 
@@ -715,10 +733,11 @@ public static class PlanetRender3D
             ['/'] = [".....", "....#", "...#.", "..#..", ".#...", "#....", "....."],
         };
 
-        public static void Draw(PlanetImage.Panel p, int x, int y, string s, int scale, (byte, byte, byte) c)
+        public static void Draw(PlanetImage.Panel p, int x, int y, string s, int scale, (byte, byte, byte) c, bool shadow = true)
         {
             foreach (var (dx, dy, col) in new[] { (1, 1, ((byte)0, (byte)0, (byte)0)), (0, 0, c) })
             {
+                if (!shadow && dx == 1) continue;
                 int cx = x + dx * Math.Max(1, scale / 2);
                 foreach (char ch0 in s)
                 {
