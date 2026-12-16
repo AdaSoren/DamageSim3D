@@ -68,6 +68,92 @@ public sealed record AirBurstSpec
 }
 
 /// <summary>
+/// An elongated impactor (a rod, a penetrator): its length and diameter, and how far its axis is off its flight path. Set on
+/// <see cref="ImpactorSpec.Penetrator"/>; null (the default) is the sphere of Collins et al. and keeps every result unchanged.
+/// A long rod arriving nose first digs in before its energy is released (hydrodynamic penetration, depth ≈ L √(ρp/ρt) at
+/// hypervelocity), so the energy is released deeper: a larger crater, stronger shaking, less blast and heat. A short body
+/// (L/D near 1) or one arriving sideways behaves like the sphere. See docs/impactor-heading-airburst.md, "Elongated impactors".
+/// Bad values throw <see cref="ArgumentOutOfRangeException"/> when the spec is built (no clamping).
+/// </summary>
+public sealed record PenetratorSpec
+{
+    private readonly double _length, _diameter, _yaw;
+
+    /// <summary>A rod <paramref name="lengthM"/> long and <paramref name="diameterM"/> across.</summary>
+    public PenetratorSpec(double lengthM, double diameterM)
+    {
+        LengthM = lengthM;
+        DiameterM = diameterM;
+    }
+
+    /// <summary>Length along the axis (m), finite and &gt; 0.</summary>
+    public double LengthM
+    {
+        get => _length;
+        init => _length = double.IsFinite(value) && value > 0 ? value
+            : throw new ArgumentOutOfRangeException(nameof(LengthM), value, "penetrator length must be a finite number > 0 m");
+    }
+
+    /// <summary>Diameter across the axis (m), finite and &gt; 0.</summary>
+    public double DiameterM
+    {
+        get => _diameter;
+        init => _diameter = double.IsFinite(value) && value > 0 ? value
+            : throw new ArgumentOutOfRangeException(nameof(DiameterM), value, "penetrator diameter must be a finite number > 0 m");
+    }
+
+    /// <summary>
+    /// Angle between the axis and the flight path (degrees, 0–90). 0 (default) = nose first; 90 = broadside (no rod
+    /// behaviour at all). See <see cref="ImpactEffectOptions.PenetratorYawFullDeg"/> and <see cref="ImpactEffectOptions.PenetratorYawNoneDeg"/>.
+    /// </summary>
+    public double YawDeg
+    {
+        get => _yaw;
+        init => _yaw = double.IsFinite(value) && value >= 0 && value <= 90 ? value
+            : throw new ArgumentOutOfRangeException(nameof(YawDeg), value, "penetrator yaw must be between 0 and 90 degrees");
+    }
+
+    /// <summary>Length-to-diameter ratio L/D.</summary>
+    public double LengthToDiameter => LengthM / DiameterM;
+
+    /// <summary>Volume of the cylinder (m³).</summary>
+    public double VolumeM3 => Math.PI * 0.25 * DiameterM * DiameterM * LengthM;
+
+    /// <summary>Radius (m) of the sphere with the same volume (what <see cref="ImpactorSpec.RadiusM"/> should be for this rod).</summary>
+    public double EquivalentSphereRadiusM => Math.Cbrt(VolumeM3 * 3 / (4 * Math.PI));
+
+    /// <summary>A rod of <paramref name="lengthM"/> and <paramref name="lengthToDiameter"/>.</summary>
+    public static PenetratorSpec FromLengthAndRatio(double lengthM, double lengthToDiameter)
+        => double.IsFinite(lengthToDiameter) && lengthToDiameter > 0 ? new PenetratorSpec(lengthM, lengthM / lengthToDiameter)
+            : throw new ArgumentOutOfRangeException(nameof(lengthToDiameter), lengthToDiameter, "L/D must be a finite number > 0");
+}
+
+/// <summary>
+/// How an elongated impactor (<see cref="PenetratorSpec"/>) changed the effects, as worked out by <see cref="ImpactEffects"/>.
+/// All depths are vertical, below the surface.
+/// </summary>
+public sealed record PenetrationResult(
+    // Tate steady-state penetration of the full rod along its path (m), before the L/D and yaw blending.
+    double RodPathM,
+    // Weight of rod behaviour 0–1: 1 = a long rod nose first, 0 = the sphere (from L/D and yaw).
+    double RodWeight,
+    // Path length (m) the impactor digs in before its energy is released: the weighted rod path.
+    double PenetrationPathM,
+    // Vertical penetration depth (m): path × sin(entry angle).
+    double PenetrationDepthM,
+    // Depth (m) of the energy release (the coupling depth): the larger of the sphere's and half the vertical penetration.
+    double CouplingDepthM,
+    // The sphere's coupling depth (m): CouplingDiameters × the equivalent sphere's diameter.
+    double SphereCouplingDepthM,
+    // Scaled depths of burst (m / kg TNT^(1/3)) of the rod and the sphere.
+    double ScaledDepth,
+    double SphereScaledDepth,
+    // Factors against the sphere of the same mass, speed and density: crater diameter, seismic energy, energy into the air.
+    double CraterFactor,
+    double SeismicEnergyFactor,
+    double AirCoupledFactor);
+
+/// <summary>
 /// The tunable parts of the oblique-impact pattern and of the air burst that are this project's own choices (not from
 /// Collins et al. 2005). Everything here can be changed by the caller: pass an instance to <see cref="ImpactEffects"/> or
 /// <see cref="ColonyImpactContext.ClosedForm"/>. <see cref="Default"/> holds the values documented in
@@ -111,6 +197,77 @@ public sealed record ImpactEffectOptions
     /// is the impact point.
     /// </summary>
     public bool AirBurstUprangeOfImpactPoint { get; init; } = true;
+
+    // ---------------------------------------------------------------- elongated impactors (only used when ImpactorSpec.Penetrator is set)
+    /// <summary>
+    /// Target resistance R_t (Pa) in the Tate–Alekseevskii penetration balance ½ρp(v−u)² + Y_p = ½ρt u² + R_t. Default 1 GPa
+    /// ("verify": of the order of a few times the compressive strength of competent rock; negligible at hypervelocity, where
+    /// the rod's dynamic pressure is 10³ times larger).
+    /// </summary>
+    public double TargetResistancePa { get; init; } = 1.0e9;
+    /// <summary>Penetrator flow strength Y_p (Pa) in the Tate balance. Default 1.5 GPa ("verify": tungsten heavy alloy, dynamic).</summary>
+    public double PenetratorStrengthPa { get; init; } = 1.5e9;
+    /// <summary>
+    /// L/D at or below which the body behaves as the sphere (rod weight 0). Default 1. Rod behaviour grows linearly to
+    /// <see cref="PenetratorFullLengthToDiameter"/>.
+    /// </summary>
+    public double PenetratorSphereLengthToDiameter { get; init; } = 1;
+    /// <summary>L/D from which the body penetrates as a full long rod (rod weight 1). Default 4 ("verify": long-rod data are usually L/D ≥ 4–10).</summary>
+    public double PenetratorFullLengthToDiameter { get; init; } = 4;
+    /// <summary>Yaw (degrees) up to which the rod penetrates fully. Default 5 ("verify").</summary>
+    public double PenetratorYawFullDeg { get; init; } = 5;
+    /// <summary>Yaw (degrees) from which the rod acts like the sphere (it slaps or breaks up). Default 30 ("verify"). Linear between.</summary>
+    public double PenetratorYawNoneDeg { get; init; } = 30;
+    /// <summary>
+    /// Share of the vertical penetration depth at which the energy is taken to be released (the coupling depth). Default 0.5:
+    /// a hydrodynamic rod deposits its energy evenly along its path, so the centroid is at half the depth.
+    /// </summary>
+    public double DepositionCentroidShare { get; init; } = 0.5;
+    /// <summary>
+    /// Coupling depth of the sphere, in its diameters (impacts couple like a charge buried about one projectile diameter;
+    /// Holsapple 1993, "verify"). Default 1. The rod is compared with this, so a short or yawed rod gives exactly the sphere.
+    /// </summary>
+    public double SphereCouplingDiameters { get; init; } = 1;
+    /// <summary>
+    /// Explosion-cratering depth-of-burst curve, in TNT-scaled depth λ = d / W^(1/3) (m / kg^(1/3)): the crater diameter grows
+    /// from the surface-burst value to <see cref="DepthOfBurstMaxCraterFactor"/> × it at <see cref="OptimumScaledDepth"/>, then
+    /// shrinks to nothing at <see cref="CamoufletScaledDepth"/> (a contained burst). Defaults 0.8, 2.0 and 2.4 ("verify":
+    /// read from memory of the alluvium and rock depth-of-burst curves, e.g. Nordyke 1962, Cooper 1976).
+    /// </summary>
+    public double OptimumScaledDepth { get; init; } = 0.8;
+    /// <inheritdoc cref="OptimumScaledDepth"/>
+    public double DepthOfBurstMaxCraterFactor { get; init; } = 2.0;
+    /// <inheritdoc cref="OptimumScaledDepth"/>
+    public double CamoufletScaledDepth { get; init; } = 2.4;
+    /// <summary>
+    /// Seismic coupling of a contained burst relative to a surface burst (energy ratio). Default 10 ("verify": buried
+    /// explosions couple of the order of ten times more of their energy into seismic waves). The seismic energy grows
+    /// linearly with the scaled depth up to the camouflet depth.
+    /// </summary>
+    public double ContainedSeismicGain { get; init; } = 10;
+    /// <summary>TNT equivalent (J per kg) used for the scaled depth of burst. Default 4.184e6.</summary>
+    public double TntJoulesPerKg { get; init; } = 4.184e6;
+
+    /// <summary>The depth-of-burst crater curve G(λ) (G(0) = 1; see <see cref="OptimumScaledDepth"/>).</summary>
+    public double DepthOfBurstCraterCurve(double scaledDepth)
+    {
+        double l = Math.Max(0, scaledDepth), lo = OptimumScaledDepth, lc = CamoufletScaledDepth, g = DepthOfBurstMaxCraterFactor;
+        if (l <= lo)
+        {
+            double x = l / lo;
+            return 1 + (g - 1) * x * (2 - x);
+        }
+        if (l >= lc) return 0;
+        double y = (l - lo) / (lc - lo);
+        return g * (1 - y * y);
+    }
+
+    /// <summary>Seismic energy factor of a burst at scaled depth λ against a surface burst: 1 + (gain − 1) min(1, λ / λ_c).</summary>
+    public double SeismicCouplingCurve(double scaledDepth)
+        => 1 + (ContainedSeismicGain - 1) * Math.Clamp(scaledDepth / CamoufletScaledDepth, 0, 1);
+
+    /// <summary>Share of the energy that reaches the air as blast and heat at scaled depth λ: max(0, 1 − λ / λ_c).</summary>
+    public double AirCouplingCurve(double scaledDepth) => Math.Max(0, 1 - Math.Max(0, scaledDepth) / CamoufletScaledDepth);
 
     /// <summary>Asymmetry a = k cos θ (clamped to 0..<see cref="MaxAsymmetry"/>).</summary>
     public double Asymmetry(double stretch, double angleDeg)

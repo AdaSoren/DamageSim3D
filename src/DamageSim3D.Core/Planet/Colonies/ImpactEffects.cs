@@ -203,6 +203,24 @@ public sealed record ImpactorSpec(double MassKg, double RadiusM, double SpeedMs,
     /// <summary>Optional release of energy in the air (null = everything reaches the ground, as before).</summary>
     public AirBurstSpec? AirBurst { get; init; }
 
+    /// <summary>
+    /// Optional elongated shape (a rod; null = the sphere, as before). <see cref="RadiusM"/> stays the radius of the sphere of
+    /// the same volume, so the density is unchanged; <see cref="Rod"/> fills it in. See docs/impactor-heading-airburst.md,
+    /// "Elongated impactors".
+    /// </summary>
+    public PenetratorSpec? Penetrator { get; init; }
+
+    /// <summary>
+    /// A rod of <paramref name="massKg"/>, <paramref name="lengthM"/> long and <paramref name="diameterM"/> across: the radius is
+    /// that of the sphere of the same volume (so the density is the rod's), and <see cref="Penetrator"/> is set (nose first
+    /// unless <paramref name="yawDeg"/> is given).
+    /// </summary>
+    public static ImpactorSpec Rod(double massKg, double lengthM, double diameterM, double speedMs, double angleDeg, double yawDeg = 0)
+    {
+        var pen = new PenetratorSpec(lengthM, diameterM) { YawDeg = yawDeg };
+        return new ImpactorSpec(massKg, pen.EquivalentSphereRadiusM, speedMs, angleDeg) { Penetrator = pen };
+    }
+
     /// <summary>Compass direction (degrees clockwise from north) the impactor travels towards; NaN without a heading.</summary>
     public double DownrangeBearingDeg => _comesFrom is { } h ? Compass.Normalize(h + 180) : double.NaN;
 
@@ -221,7 +239,12 @@ public sealed record ImpactorSpec(double MassKg, double RadiusM, double SpeedMs,
         if (AirBurst is null) return this;
         double f = 1 - AirBurst.FractionFor(this);
         if (!(f > 0)) return null;
-        return this with { MassKg = MassKg * f, RadiusM = RadiusM * Math.Cbrt(f), AirBurst = null };
+        return this with
+        {
+            MassKg = MassKg * f, RadiusM = RadiusM * Math.Cbrt(f), AirBurst = null,
+            // A rod keeps its diameter and loses length (same density).
+            Penetrator = Penetrator is { } pen ? pen with { LengthM = pen.LengthM * f } : null,
+        };
     }
 
     /// <summary>The impactor of a planet run (with its heading and air burst, if set).</summary>
@@ -306,6 +329,17 @@ public sealed class ImpactEffects
     /// <summary>The energy whose E^(1/6) scales the thermal thresholds: the ground energy, or the air-burst energy when nothing reaches the ground.</summary>
     public readonly double ThermalScaleEnergyJ;
 
+    // ---- elongated impactor (ImpactorSpec.Penetrator)
+    /// <summary>How the rod changed things (null for a sphere, or when nothing reaches the ground).</summary>
+    public readonly PenetrationResult? Penetration;
+    /// <summary>
+    /// Ground energy (J) that reaches the air as blast and heat: <see cref="EnergyJ"/>, less what a deep-penetrating rod releases
+    /// too deep to vent (× <see cref="PenetrationResult.AirCoupledFactor"/>). Equal to <see cref="EnergyJ"/> for a sphere.
+    /// </summary>
+    public readonly double AirCoupledEnergyJ;
+    /// <summary>Transient crater depth (m): D_tc / 2√2 (Collins), at least the rod's vertical penetration depth.</summary>
+    public readonly double TransientCraterDepthM;
+
     private readonly double _cubeRootKt, _thermalScale, _airCubeRootKt, _airThermalToEquivalent;
 
     /// <param name="transientCraterDiameterM">Use this transient crater (e.g. from the simulation); NaN = Collins scaling on a rock target.</param>
@@ -324,17 +358,23 @@ public sealed class ImpactEffects
         EnergyJ = HasAirBurst ? GroundImpactor?.EnergyJ ?? 0 : impactor.EnergyJ;
         EnergyMt = EnergyJ / ImpactEffectConstants.JoulesPerMt;
         EnergyKt = EnergyJ / ImpactEffectConstants.JoulesPerKt;
-        _cubeRootKt = Math.Cbrt(EnergyKt);
+        Penetration = GroundImpactor?.Penetrator is not null && EnergyJ > 0 ? Penetrate(GroundImpactor, EnergyJ, Options) : null;
+        AirCoupledEnergyJ = Penetration is { } pr ? EnergyJ * pr.AirCoupledFactor : EnergyJ;
+        _cubeRootKt = Penetration is null ? Math.Cbrt(EnergyKt) : Math.Cbrt(AirCoupledEnergyJ / ImpactEffectConstants.JoulesPerKt);
         AirBurstEnergyJ = HasAirBurst ? impactor.AirBurst!.EnergyFor(impactor) : 0;
         AirBurstHeightM = HasAirBurst ? impactor.AirBurst!.HeightM : double.NaN;
         ThermalScaleEnergyJ = EnergyJ > 0 || !HasAirBurst ? EnergyJ : AirBurstEnergyJ;
         _thermalScale = Math.Pow(ThermalScaleEnergyJ / ImpactEffectConstants.JoulesPerMt, ImpactEffectConstants.ThermalThresholdExponent);
-        FireballRadiusM = ImpactEffectConstants.FireballCoefficient * Math.Cbrt(EnergyJ);
+        FireballRadiusM = ImpactEffectConstants.FireballCoefficient * Math.Cbrt(AirCoupledEnergyJ);
         MaxRadiationTimeS = impactor.SpeedMs > 0 ? FireballRadiusM / impactor.SpeedMs : 0;
         SeismicMagnitude = EnergyJ > 0 ? ImpactEffectConstants.SeismicSlope * Math.Log10(EnergyJ) - ImpactEffectConstants.SeismicOffset : double.NegativeInfinity;
+        if (Penetration is { } ps) SeismicMagnitude += ImpactEffectConstants.SeismicSlope * Math.Log10(ps.SeismicEnergyFactor);
         TransientCraterDiameterM = !double.IsNaN(transientCraterDiameterM) ? transientCraterDiameterM
-            : GroundImpactor is null ? 0 : CollinsTransientCraterDiameterM(GroundImpactor, gravity);
+            : GroundImpactor is null ? 0
+            : Penetration is { } pc ? CollinsTransientCraterDiameterM(GroundImpactor, gravity) * pc.CraterFactor
+            : CollinsTransientCraterDiameterM(GroundImpactor, gravity);
         double d = TransientCraterDiameterM;
+        TransientCraterDepthM = Math.Max(d / (2 * Math.Sqrt(2)), Penetration?.PenetrationDepthM ?? 0);
         EjectaAmplitudeM4 = double.IsNaN(ejectaAmplitudeM4) ? d * d * d * d / ImpactEffectConstants.EjectaDivisor : ejectaAmplitudeM4;
 
         IsOriented = impactor.ComesFromDeg is not null;
@@ -380,6 +420,62 @@ public sealed class ImpactEffects
         return a == 0 ? 1 : ImpactEffectOptions.Reach(a, bearingFromImpactDeg - DownrangeBearingDeg);
     }
 
+    // ---------------------------------------------------------------- elongated impactors
+    /// <summary>
+    /// Tate–Alekseevskii steady-state penetration path (m) of a rod of length <paramref name="lengthM"/> at speed v: the
+    /// interface speed u solves ½ρp(v−u)² + Y_p = ½ρt u² + R_t and the rod, eroding at v − u, gets L u / (v − u) deep
+    /// (L √(ρp/ρt) when the strengths balance, the hydrodynamic limit). Capped by the rigid-body (Poncelet) depth
+    /// (ρp L / ρt) ln(1 + ρt v² / 2R_t), which takes over when the rod does not erode.
+    /// </summary>
+    public static double TatePenetrationM(double lengthM, double rhoP, double rhoT, double v, double rt, double yp)
+    {
+        if (!(v > 0) || !(lengthM > 0) || !(rhoP > 0) || !(rhoT > 0)) return 0;
+        double rigid = rt > 0 ? rhoP * lengthM / rhoT * Math.Log(1 + rhoT * v * v / (2 * rt)) : double.PositiveInfinity;
+        double dR = rt - yp, u;
+        if (Math.Abs(rhoP - rhoT) < 1e-9 * rhoP)
+            u = (v * v - 2 * dR / rhoP) / (2 * v);
+        else
+        {
+            double a = 0.5 * (rhoP - rhoT), b = -rhoP * v, c = 0.5 * rhoP * v * v - dR;
+            double disc = b * b - 4 * a * c;
+            if (disc < 0) return double.IsInfinity(rigid) ? 0 : rigid;
+            u = (-b - Math.Sqrt(disc)) / (2 * a);
+        }
+        if (!(u > 0)) return 0;
+        if (u >= v) return double.IsInfinity(rigid) ? 0 : rigid;
+        return Math.Min(lengthM * u / (v - u), rigid);
+    }
+
+    /// <summary>Works out <see cref="PenetrationResult"/> for an impactor with a <see cref="ImpactorSpec.Penetrator"/>.</summary>
+    public static PenetrationResult Penetrate(ImpactorSpec i, double energyJ, ImpactEffectOptions o)
+    {
+        var pen = i.Penetrator!;
+        double rhoT = ImpactEffectConstants.TargetRockDensity;
+        double path = TatePenetrationM(pen.LengthM, i.DensityKgM3, rhoT, i.SpeedMs, o.TargetResistancePa, o.PenetratorStrengthPa);
+        double ldSpan = o.PenetratorFullLengthToDiameter - o.PenetratorSphereLengthToDiameter;
+        double wLd = ldSpan > 0 ? Math.Clamp((pen.LengthToDiameter - o.PenetratorSphereLengthToDiameter) / ldSpan, 0, 1)
+            : pen.LengthToDiameter >= o.PenetratorFullLengthToDiameter ? 1 : 0;
+        double yawSpan = o.PenetratorYawNoneDeg - o.PenetratorYawFullDeg;
+        double wYaw = yawSpan > 0 ? Math.Clamp((o.PenetratorYawNoneDeg - pen.YawDeg) / yawSpan, 0, 1) : pen.YawDeg <= o.PenetratorYawFullDeg ? 1 : 0;
+        double w = wLd * wYaw;
+        double weighted = w * path;
+        double sinT = Math.Sin(Math.Clamp(i.AngleDeg, 1, 90) * Math.PI / 180);
+        double depth = weighted * sinT;
+        double sphereDepth = o.SphereCouplingDiameters * i.DiameterM;
+        double coupling = Math.Max(sphereDepth, o.DepositionCentroidShare * depth);
+        double w3 = Math.Cbrt(Math.Max(energyJ, 0) / o.TntJoulesPerKg);
+        double lr = w3 > 0 ? coupling / w3 : 0, ls = w3 > 0 ? sphereDepth / w3 : 0;
+        double crater = 1, seismic = 1, air = 1;
+        if (lr > ls)
+        {
+            double gs = o.DepthOfBurstCraterCurve(ls), ss = o.SeismicCouplingCurve(ls), a = o.AirCouplingCurve(ls);
+            crater = gs > 0 ? o.DepthOfBurstCraterCurve(lr) / gs : 1;
+            seismic = ss > 0 ? o.SeismicCouplingCurve(lr) / ss : 1;
+            air = a > 0 ? o.AirCouplingCurve(lr) / a : 1;
+        }
+        return new PenetrationResult(path, w, weighted, depth, coupling, sphereDepth, lr, ls, crater, seismic, air);
+    }
+
     // ---------------------------------------------------------------- crater (Collins scaling, rock target, no water layer)
     /// <summary>Transient crater diameter (m) on a rock target: 1.161 (ρi/ρt)^(1/3) L^0.78 v^0.44 g^−0.22 sin^(1/3) θ.</summary>
     public static double CollinsTransientCraterDiameterM(ImpactorSpec i, double gravity = 9.81, double targetDensity = ImpactEffectConstants.TargetRockDensity)
@@ -418,7 +514,7 @@ public sealed class ImpactEffects
     /// <summary>Peak overpressure (Pa) of the surface burst of the ground energy at distance r (m) from the impact point (Collins eq. 54).</summary>
     public double SurfaceBurstOverpressurePa(double r)
     {
-        if (EnergyKt <= 0) return 0;
+        if (EnergyKt <= 0 || !(_cubeRootKt > 0)) return 0;
         double r1 = Math.Max(r, 1) / _cubeRootKt;
         const double px = ImpactEffectConstants.BlastPx, rx = ImpactEffectConstants.BlastRx;
         return px * rx / (4 * r1) * (1 + 3 * Math.Pow(rx / r1, ImpactEffectConstants.BlastExponent));
@@ -502,9 +598,9 @@ public sealed class ImpactEffects
     /// <summary>Thermal exposure (J/m²) of the surface fireball at distance r: f η E / (2π r²). Inside the fireball the value at its edge is used.</summary>
     public double SurfaceThermalExposure(double r)
     {
-        if (!(EnergyJ > 0)) return 0;
+        if (!(AirCoupledEnergyJ > 0)) return 0;
         double rr = Math.Max(r, FireballRadiusM);
-        return FireballVisibleFraction(r) * ImpactEffectConstants.LuminousEfficiency * EnergyJ / (2 * Math.PI * rr * rr);
+        return FireballVisibleFraction(r) * ImpactEffectConstants.LuminousEfficiency * AirCoupledEnergyJ / (2 * Math.PI * rr * rr);
     }
 
     /// <summary>A 1 Mt thermal threshold (J/m²) scaled to this impact's energy (× E_Mt^(1/6)).</summary>

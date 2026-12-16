@@ -1,4 +1,4 @@
-# Impactor heading and air bursts
+# Impactor heading, air bursts and elongated impactors
 
 Two optional inputs on `ImpactorSpec` (and on `PlanetConfig` for planet runs) let a caller say where an impactor comes
 from and how much of its energy it releases in the air before reaching the ground. Both are null by default. When they are
@@ -142,6 +142,75 @@ body or its swarm reaches the ground. For Collins' worked example (a 75 m stony 
 gives z* = 65.6 km and z_b = 4.8 km; the paper says ~66 km and ~5 km. When the swarm reaches the ground (z_b ≤ 0), its
 reduced ground speed (eq. 18) is not computed.
 
+## Elongated impactors (rods)
+
+`ImpactorSpec.Penetrator` (null by default = the sphere; every result unchanged, tested against the golden hash) gives the
+impactor a length and a diameter. A long rod arriving nose first digs in before its energy is released, so the energy is
+released deeper: a larger and deeper crater, more ejecta, stronger shaking, and less blast and heat.
+
+```csharp
+// The reference rod: tungsten, 0.3 m across, 7.3 m long, 10 t, 10.5 km/s at the ground, straight down.
+var rod = ImpactorSpec.Rod(massKg: 10_000, lengthM: 7.3, diameterM: 0.3, speedMs: 10_500, angleDeg: 90);       // nose first
+var tumbling = ImpactorSpec.Rod(10_000, 7.3, 0.3, 10_500, 90, yawDeg: 60);                                     // acts as the sphere
+var same = new ImpactorSpec(10_000, radiusM, 10_500, 90) { Penetrator = new PenetratorSpec(7.3, 0.3) };       // radiusM = equivalent sphere
+var ctx = ColonyImpactContext.ClosedForm(rod, lat, lon);
+```
+
+`PenetratorSpec(LengthM, DiameterM) { YawDeg }`:
+
+| property | meaning | valid values (else `ArgumentOutOfRangeException` when built) |
+|---|---|---|
+| `LengthM`, `DiameterM` | rod length and diameter (m) | finite, > 0 |
+| `YawDeg` | angle between the rod's axis and its flight path; 0 = nose first (default), 90 = broadside | 0–90 |
+| `LengthToDiameter`, `VolumeM3`, `EquivalentSphereRadiusM` | derived | |
+| `FromLengthAndRatio(lengthM, lOverD)` | factory | L/D finite, > 0 |
+
+`ImpactorSpec.RadiusM` stays the radius of the sphere of the same volume, so `DensityKgM3` is the rod's density (10 t in
+0.516 m³ = 19,380 kg/m³). `ImpactorSpec.Rod(...)` fills it in. `GroundRemnant()` after an air burst keeps the diameter and
+shortens the rod.
+
+**How it is worked out** (`ImpactEffects.Penetrate`, result in `ImpactEffects.Penetration`, a `PenetrationResult`):
+
+1. **Penetration path.** Tate–Alekseevskii steady state: the interface speed u solves ½ρp(v−u)² + Y_p = ½ρt u² + R_t, and the
+   rod, eroding at v − u, gets P = L u / (v − u) deep (`ImpactEffects.TatePenetrationM`). With equal strengths this is the
+   hydrodynamic limit P = L √(ρp/ρt) (tested). It is capped by the rigid-body (Poncelet) depth (ρp L / ρt) ln(1 + ρt v² / 2R_t),
+   which takes over when the rod is too slow to erode. ρt is the rock target density (2,500 kg/m³).
+2. **Rod or sphere.** A rod weight w = w_L/D × w_yaw: w_L/D rises linearly from 0 at L/D ≤ 1 to 1 at L/D ≥ 4; w_yaw is 1 up to
+   5° of yaw and 0 from 30°. The path used is w P. With w = 0 (short, or sideways) every number is exactly the sphere's (tested).
+3. **Coupling depth.** Vertical depth = path × sin(entry angle). The energy is taken to be released at the centroid of an even
+   deposit, half that depth, but never shallower than the sphere's own coupling depth (one sphere diameter, Holsapple).
+4. **Depth of burst.** Scaled depth λ = d / W^⅓ (W = ground energy in kg of TNT). Against the sphere (λ_s):
+   - crater diameter × G(λ) / G(λ_s), G the depth-of-burst crater curve: G(0) = 1, rising smoothly to 2.0 at λ = 0.8 m/kg^⅓,
+     falling to 0 at λ = 2.4 (a contained burst, no crater). The ejecta law follows the crater (A = D_tc⁴ / 112);
+   - seismic energy × S(λ) / S(λ_s), S = 1 + 9 min(1, λ / 2.4) (a contained burst couples about 10 × more), so the magnitude
+     rises by 0.67 log₁₀ of that;
+   - energy into the air (blast and fireball) × A(λ) / A(λ_s), A = max(0, 1 − λ / 2.4) (`ImpactEffects.AirCoupledEnergyJ`).
+   - crater depth `ImpactEffects.TransientCraterDepthM` = D_tc / 2√2, at least the rod's vertical penetration.
+5. **Not changed by the rod:** the heading stretch, the air burst, the colony fragilities. Planet runs (`PlanetConfig`) have no
+   rod input yet; the rod is for the closed-form assessment (`ColonyImpactContext.ClosedForm`, `new ImpactEffects`).
+
+The depth-of-burst idea (an impact at speed couples like a charge buried about one projectile diameter, and a deeper burst
+digs a bigger crater up to an optimum depth) is established (Holsapple 1993; Nordyke 1962). The curve's numbers here are from
+memory and are flagged "verify" (below); every one is an `ImpactEffectOptions` property.
+
+**The reference rod against a sphere of the same mass, speed and density** (from `ImpactorRodTests.Examples_ForTheReport`;
+E = 5.5e11 J = 132 t TNT; colony = the `outpost` preset, 400 m footprint):
+
+| | rod, 90° | sphere, 90° | rod, 45° | sphere, 45° |
+|---|---|---|---|---|
+| penetration path / vertical depth | 20.4 / 20.4 m | | 20.4 / 14.4 m | |
+| coupling depth (λ) | 10.2 m (0.20) | 1.0 m (0.02) | 7.2 m (0.14) | 1.0 m (0.02) |
+| transient crater diameter / depth | 111.7 / 39.5 m | 81.4 / 28.8 m | 91.6 / 32.4 m | 72.5 / 25.7 m |
+| crater radius the colonies use | 69.8 m | 50.9 m | 57.2 m | 45.3 m |
+| seismic magnitude | 2.14 | 2.00 | 2.10 | 2.00 |
+| energy into the air | 92 % | 100 % | 95 % | 100 % |
+| outpost at 100 m: destroyed / killed / ejecta | 41.2 % / 28.1 % / 1.39 m | 41.6 % / 23.5 % / 0.39 m | 40.4 % / 23.6 % / 0.63 m | 41.6 % / 23.2 % / 0.25 m |
+| outpost at 250 m: destroyed / killed / overpressure | 31.2 % / 23.1 % / 26.5 kPa | 31.5 % / 18.8 % / 27.8 kPa | 30.9 % / 20.0 % / 26.9 kPa | 31.5 % / 17.9 % / 27.8 kPa |
+| outpost at 500 m: destroyed / killed | 10.1 % / 6.4 % | 10.6 % / 6.5 % | 10.2 % / 6.4 % | 10.6 % / 6.0 % |
+
+At this size the colony damage is mostly airblast either way; the rod moves damage from the blast to the crater and ejecta
+close in (more people killed near the impact) and leaves slightly less blast further out.
+
 ## Constants
 
 From Collins et al. (2005), in `ImpactEffectConstants` and `AtmosphericEntry`:
@@ -171,6 +240,15 @@ This project's choices, in `ImpactEffectOptions` (a record: pass your own to `ne
 | `AirBurstLuminousEfficiency` | 3e-3 (Collins' impact value) | verify |
 | `AirBurstFireballCoefficient` | 0.002 (Collins eq. 32) | verify for air bursts |
 | `AirBurstUprangeOfImpactPoint` | true | |
+| `TargetResistancePa` (R_t) | 1e9 Pa | verify |
+| `PenetratorStrengthPa` (Y_p) | 1.5e9 Pa | verify (tungsten heavy alloy) |
+| `PenetratorSphereLengthToDiameter`, `PenetratorFullLengthToDiameter` | 1, 4 | verify |
+| `PenetratorYawFullDeg`, `PenetratorYawNoneDeg` | 5°, 30° | verify |
+| `DepositionCentroidShare` | 0.5 | |
+| `SphereCouplingDiameters` | 1 | verify (Holsapple 1993) |
+| `OptimumScaledDepth`, `DepthOfBurstMaxCraterFactor`, `CamoufletScaledDepth` | 0.8 m/kg^⅓, 2.0, 2.4 m/kg^⅓ | verify (depth-of-burst curves, from memory) |
+| `ContainedSeismicGain` | 10 | verify |
+| `TntJoulesPerKg` | 4.184e6 | |
 
 The point-source heat law φ = f η E / (4π D²) for the air burst is also flagged "verify" (Glasstone & Dolan, from memory).
 
@@ -195,6 +273,11 @@ The point-source heat law φ = f η E / (4π D²) for the air burst is also flag
   `AirBurstOverpressurePa` and `AirBurstThermalJPerM2`. `MechanismDamage` gets `AirBurstShare`, and
   `ColonyDamageReport` gets `AirBurstApplied`.
 - `PlanetConfig`: new fields `double? ImpactComesFromDeg` and `AirBurstSpec? AirBurst`.
+- Elongated impactors: `ImpactorSpec.Penetrator` (`PenetratorSpec?`, init) and `ImpactorSpec.Rod(massKg, lengthM, diameterM,
+  speedMs, angleDeg, yawDeg = 0)`. New types `PenetratorSpec` and `PenetrationResult`. `ImpactEffects`: new fields
+  `Penetration`, `AirCoupledEnergyJ`, `TransientCraterDepthM`; new static methods `TatePenetrationM` and `Penetrate`.
+  `ImpactEffectOptions`: the penetrator options above, plus `DepthOfBurstCraterCurve`, `SeismicCouplingCurve` and
+  `AirCouplingCurve`.
 
 ## Example results (from `Examples_ForTheReport`)
 

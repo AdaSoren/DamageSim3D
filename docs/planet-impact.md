@@ -338,6 +338,10 @@ foreach (var r in sim.ColonyReports) Console.WriteLine($"{r.Name}: {r.CasualtyFr
   `ImpactorSpec.AirBurst` (`AirBurstSpec.WithFraction(heightM, share)` or `WithEnergy(heightM, joules)`) releases part or
   all of the energy in the air (Collins eqs. 54–58 blast, a point-source fireball), the rest makes a smaller crater. Planet
   runs: `PlanetConfig.ImpactComesFromDeg`, `PlanetConfig.AirBurst`. See [Impactor heading and air bursts](impactor-heading-airburst.md).
+- **Elongated impactors** (optional, null by default = results unchanged): `ImpactorSpec.Penetrator` (`PenetratorSpec`, or
+  `ImpactorSpec.Rod(mass, length, diameter, speed, angle)`) makes a nose-first rod dig in (Tate / hydrodynamic penetration)
+  and release its energy deeper: bigger crater, stronger shaking, less blast. See
+  [Elongated impactors](impactor-heading-airburst.md#elongated-impactors-rods).
 - Viewer: `--planet --colonies sample|file.json`. JSON format (either full colonies or a preset placed by distance and bearing):
 
 ```json

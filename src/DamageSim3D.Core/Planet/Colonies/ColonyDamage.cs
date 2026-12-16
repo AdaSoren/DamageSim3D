@@ -114,6 +114,8 @@ public sealed record ColonyImpactContext(
         var ci = System.Globalization.CultureInfo.InvariantCulture;
         string s = "";
         if (fx.IsOriented) s += string.Create(ci, $"; heading: comes from {Compass.Normalize(fx.Impactor.ComesFromDeg!.Value):F1}°, downrange {fx.DownrangeBearingDeg:F1}°");
+        if (fx.Penetration is { } pr)
+            s += string.Create(ci, $"; rod {fx.GroundImpactor!.Penetrator!.LengthM:G3} m × {fx.GroundImpactor.Penetrator.DiameterM:G3} m (rod weight {pr.RodWeight:F2}): {pr.PenetrationDepthM:F1} m deep, energy released at {pr.CouplingDepthM:F1} m, crater × {pr.CraterFactor:F2}");
         if (fx.HasAirBurst)
             s += string.Create(ci, $"; air burst {fx.AirBurstEnergyJ:G4} J at {fx.AirBurstHeightM:F0} m ({fx.AirBurstEnergyJ / Math.Max(fx.TotalEnergyJ, double.Epsilon):P1} of ½mv²), ground zero {fx.AirBurstGroundZeroOffsetM / 1000:F1} km up-range")
                  + (fx.GroundImpactor is null ? ", no crater" : "");
