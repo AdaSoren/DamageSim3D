@@ -82,6 +82,26 @@ public sealed class DamageSession
     }
 
     /// <summary>
+    /// An explosive detonation inside the hull at a module (<see cref="InternalDetonationSpec"/>, e.g. a magazine cook-off),
+    /// applied like a hit: damage state, gas / fire (breaches, fires), recent-hits buffer and snapshots.
+    /// </summary>
+    public HitReplay3D Detonate(InternalDetonationSpec detonation)
+    {
+        _solver.RecordBreaches = Gas != null;
+        var r = _solver.Detonate(Ship, State, detonation);
+        Gas?.ApplyShot(r, State);
+        PushRecent(new RecentHit(LastUpdatedS, r));
+        return r;
+    }
+
+    /// <summary>Catches the ship up to <paramref name="gameTimeS"/> (exactly, as for a timed hit), then applies the detonation.</summary>
+    public HitReplay3D Detonate(InternalDetonationSpec detonation, double gameTimeS)
+    {
+        AdvanceTo(gameTimeS, exact: true);
+        return Detonate(detonation);
+    }
+
+    /// <summary>
     /// Catches the ship up to <paramref name="gameTimeS"/> (exactly, to the 20 ms tick), then applies the hit. A hit time
     /// earlier than <see cref="LastUpdatedS"/> is applied at <see cref="LastUpdatedS"/> (no time travel).
     /// </summary>

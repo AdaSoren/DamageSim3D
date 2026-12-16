@@ -47,6 +47,11 @@ public enum EventKind : byte
     PlateFractured,
     /// <summary>Phase 7: a module's burnable structure (a metal: magnesium, aluminium, titanium) caught fire. Full data in <see cref="HitReplay3D.ContentsLost"/>.</summary>
     MetalFire,
+    /// <summary>
+    /// An explosive detonation inside the hull at a module (<see cref="InternalDetonationSpec"/>, e.g. a magazine cook-off).
+    /// Position = the burst point; Penetration = the charge's plate-breach capability (mm RHA) at contact.
+    /// </summary>
+    InternalDetonation,
 }
 
 /// <summary>
@@ -80,6 +85,8 @@ public enum ShotVerdict : byte
     HeshSpall,
     HeBreach,
     HeExternal,
+    /// <summary>The replay of an internal detonation (<see cref="BallisticSolver3D.Detonate"/>), not a shot.</summary>
+    InternalDetonation,
 }
 
 /// <summary>A timed straight segment (shell path, fragment ray, jet...). Times in seconds from the start of the shot.</summary>

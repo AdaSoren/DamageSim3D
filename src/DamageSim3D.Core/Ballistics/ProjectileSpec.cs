@@ -31,7 +31,7 @@ public enum ProjectileMaterial
 /// <summary>
 /// The warhead's own case fragments (a fragmentation warhead): <see cref="Count"/> fragments of <see cref="MassKg"/> each,
 /// thrown out evenly in all directions at <see cref="SpeedMs"/> when the charge goes off. Set on
-/// <see cref="ProjectileSpec.Fragments"/> (contact bursts, HE and HESH); null keeps
+/// <see cref="ProjectileSpec.Fragments"/> (contact bursts, HE and HESH) and <see cref="InternalDetonationSpec.Fragments"/>; null keeps
 /// the solver's own fragment pattern. Bad values throw <see cref="ArgumentOutOfRangeException"/> when built.
 /// See docs/contact-bursts.md.
 /// </summary>
@@ -72,6 +72,82 @@ public sealed record WarheadFragmentsSpec
     }
 
     public float KineticEnergyJ => 0.5f * Count * MassKg * SpeedMs * SpeedMs;
+}
+
+/// <summary>
+/// An explosive detonation INSIDE the hull at a module (a magazine cook-off, a scuttling charge, a warhead that got in):
+/// resolved by <see cref="BallisticSolver3D.Detonate"/> or <see cref="GasFire.DamageSession.Detonate(InternalDetonationSpec)"/>
+/// with the same replay, gas / fire and snapshot paths as a shot. The blast spreads from the burst point through the
+/// interior (weaker behind plates), opens bulkheads and hull plates it can breach, and the optional fragments fly until
+/// stopped. See docs/contact-bursts.md, "Internal detonations". Bad values throw <see cref="ArgumentOutOfRangeException"/>.
+/// </summary>
+public sealed record InternalDetonationSpec
+{
+    private readonly float _kg;
+
+    /// <param name="moduleIndex">The module it goes off in (<see cref="Model.Module.Index"/>; checked when resolved).</param>
+    /// <param name="explosiveKg">Charge in kg of TNT, finite and &gt; 0.</param>
+    /// <param name="seed">Seed of the fragment and blast-ray directions.</param>
+    public InternalDetonationSpec(int moduleIndex, float explosiveKg, ulong seed = 1)
+    {
+        ModuleIndex = moduleIndex;
+        ExplosiveKg = explosiveKg;
+        Seed = seed;
+    }
+
+    public int ModuleIndex { get; init; }
+
+    /// <summary>Charge (kg of TNT equivalent), finite and &gt; 0.</summary>
+    public float ExplosiveKg
+    {
+        get => _kg;
+        init => _kg = float.IsFinite(value) && value > 0f ? value
+            : throw new ArgumentOutOfRangeException(nameof(ExplosiveKg), value, "explosive mass must be a finite number > 0 kg");
+    }
+
+    public ulong Seed { get; init; }
+
+    /// <summary>Optional case fragments (null: blast only).</summary>
+    public WarheadFragmentsSpec? Fragments { get; init; }
+
+    /// <summary>Burst point in ship coordinates; null = the centre of the module's bounding box.</summary>
+    public System.Numerics.Vector3? Point { get; init; }
+
+    /// <summary>True (default): the module it goes off in is destroyed (a cook-off); false: it only takes the blast.</summary>
+    public bool DestroysModule { get; init; } = true;
+
+    /// <summary>
+    /// Blast reach (m); null = <see cref="DefaultBlastRadiusPerCubeRootKg"/> × ∛kg. Damage falls as (1 − d/r)², so modules within
+    /// about half of it are destroyed. Must be finite and &gt; 0 when set.
+    /// </summary>
+    public float? BlastRadiusM
+    {
+        get => _radius;
+        init => _radius = value is not { } v || (float.IsFinite(v) && v > 0f) ? value
+            : throw new ArgumentOutOfRangeException(nameof(BlastRadiusM), value, "blast radius must be a finite number > 0 m");
+    }
+    private readonly float? _radius;
+
+    /// <summary>Blast damage (HP) at the burst point; null = 20 + 45 ∛kg (the HE breach's). Must be finite and ≥ 0 when set.</summary>
+    public float? BlastPeakDamage
+    {
+        get => _peak;
+        init => _peak = value is not { } v || (float.IsFinite(v) && v >= 0f) ? value
+            : throw new ArgumentOutOfRangeException(nameof(BlastPeakDamage), value, "blast peak damage must be a finite number >= 0");
+    }
+    private readonly float? _peak;
+
+    /// <summary>
+    /// Default blast reach per ∛kg TNT (m): 5, so the damage reaches 5 ∛kg and destroys out to about 2.5 ∛kg of a 100 HP module
+    /// at 651 kg (Pulsar's own cook-off rule: destroyed within 2.5 m × ∛kg, damaged within 5 m × ∛kg; "verify").
+    /// </summary>
+    public const float DefaultBlastRadiusPerCubeRootKg = 5f;
+
+    /// <summary>The blast reach in use (m).</summary>
+    public float EffectiveBlastRadiusM => BlastRadiusM ?? DefaultBlastRadiusPerCubeRootKg * MathF.Cbrt(ExplosiveKg);
+
+    /// <summary>The blast damage at the burst point in use (HP).</summary>
+    public float EffectiveBlastPeakDamage => BlastPeakDamage ?? 20f + 45f * MathF.Cbrt(ExplosiveKg);
 }
 
 /// <summary>

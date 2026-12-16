@@ -73,3 +73,61 @@ fragments only when set). Every golden and regression test still passes.
 Pass Pulsar's fragment spec for a fragmentation warhead's `BlastHit` (its count, mass and speed) as `Fragments` on the
 round. Pulsar can then stop sending the same fragments as separate merged `KineticHit`s, or keep them for fragments that
 arrive from a stand-off burst.
+
+## Internal detonations
+
+An explosive detonation **inside** the hull at a module, for example a magazine cook-off, a scuttling charge, or a warhead
+that got inside. Before this there was only a `BlastHit` fused on the outer hull. It goes through the same session,
+replay, gas / fire and snapshot paths as a shot.
+
+```csharp
+var det = new InternalDetonationSpec(moduleIndex: mag, explosiveKg: 651f, seed: 42)
+{
+    Fragments = new WarheadFragmentsSpec(300, 0.02f, 1400f),   // optional
+    // Point = new Vector3(...),        // default: the module's bounding-box centre
+    // DestroysModule = false,          // default true (a cook-off)
+    // BlastRadiusM = 30f,              // default 5 × ∛kg
+    // BlastPeakDamage = 300f,          // default 20 + 45 × ∛kg HP
+};
+HitReplay3D r = session.Detonate(det, gameTimeS);           // or session.Detonate(det), or new BallisticSolver3D().Detonate(ship, state, det)
+```
+
+`InternalDetonationSpec(int moduleIndex, float explosiveKg, ulong seed = 1)`:
+
+| property | meaning | valid values (else `ArgumentOutOfRangeException`) |
+|---|---|---|
+| `ModuleIndex` | the module it goes off in | 0 .. modules − 1 (checked when resolved) |
+| `ExplosiveKg` | charge, kg of TNT | finite, > 0 |
+| `Seed` | seed of the blast and fragment directions | |
+| `Fragments` | optional case fragments (`WarheadFragmentsSpec`) | |
+| `Point` | burst point (ship coordinates) | default: module box centre |
+| `DestroysModule` | the module itself is destroyed | default true |
+| `BlastRadiusM`, `BlastPeakDamage` | blast reach and damage at the burst point | finite, > 0 / ≥ 0; defaults below |
+
+What it does (`BallisticSolver3D.Detonate`):
+
+1. **The module** is destroyed (`DestroysModule`), with the usual hazards: a magazine may chain, a tank leaks and burns,
+   burnable structure lights, and contents are lost.
+2. **Blast:** damage falls as (1 − d/r)² from `BlastPeakDamage` at the burst point to 0 at `BlastRadiusM`, and is a quarter
+   behind a plate. Distances use the modules' exact solids. The default reach is
+   `InternalDetonationSpec.DefaultBlastRadiusPerCubeRootKg` × ∛kg = 5 ∛kg m. It was chosen so the damage matches Pulsar's
+   own cook-off rule (destroyed within 2.5 m × ∛kg, damaged within 5 m × ∛kg; "verify").
+3. **Structure:** 48 blast rays (`BallisticSolver3D.InternalBlastRays`) find the nearest plate in each direction within the
+   reach. A plate at distance d is breached when 10.5 √W_eff mm RHA ≥ its RHA / cos θ, with W_eff = W min(1, (0.5 ∛W / d)³).
+   That is the same Hopkinson cut the wrapper uses for a stand-off burst. Each plate is counted once. A breach is
+   logged (`Perforation` event, a `BreachRecord` for the gas sim) and so is a plate that holds (`NonPenetration`).
+4. **Fragments:** with `Fragments`, up to 64 rays fly from the burst point until stopped. Dense modules (a magazine) absorb
+   them.
+5. **Replay:** verdict `ShotVerdict.InternalDetonation`, first event `EventKind.InternalDetonation`, detonation segments
+   for the blast rays, `ShipDamageState.ShotsFired` + 1. The replay goes into the session's recent hits, the gas sim gets
+   its breaches, and the snapshot holds the result like any hit's.
+
+Example (Xerxes, the 651 kg TNT of Pulsar's cook-off test, in its magazine; `InternalDetonationTests`):
+
+| | modules destroyed / damaged (of 19) | plates breached | breach records |
+|---|---|---|---|
+| inside the magazine, default reach (32 m) | 16 / 3 | 18 (bulkheads and hull) | 45 |
+| the same charge as an HE `BlastHit` on the outer hull above it (wrapper translation) | 16 / 1 | the hull, then 90 fragments of 27 kg | 153 |
+| Pulsar's distance rule (2.5 ∛kg = 21.7 m) | 19 / 0 | | |
+| 0.5 kg in the cargo hold, `DestroysModule = false` | 0 / 5 | 0 | 5 |
+| 5 kg in the hold / with 800 × 10 g fragments | 5 / 4 → 7 / 3 | 0 | 0 |

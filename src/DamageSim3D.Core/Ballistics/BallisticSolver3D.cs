@@ -145,6 +145,105 @@ public sealed class BallisticSolver3D
         return r;
     }
 
+    // ---------------------------------------------------------------- internal detonation
+
+    /// <summary>Blast rays cast from an internal detonation to find the plates it can open.</summary>
+    public const int InternalBlastRays = 48;
+
+    /// <summary>
+    /// Resolves an explosive detonation inside the hull (<see cref="InternalDetonationSpec"/>) like a shot: same damage state,
+    /// replay, breach records (when <see cref="RecordBreaches"/>), hazards (fuel fires, chained magazine detonations) and
+    /// contents loss. See docs/contact-bursts.md, "Internal detonations".
+    /// <list type="number">
+    /// <item>The module it is in is destroyed (unless <see cref="InternalDetonationSpec.DestroysModule"/> is false).</item>
+    /// <item>Blast: overpressure around the burst point out to <see cref="InternalDetonationSpec.EffectiveBlastRadiusM"/> (5 ∛kg m),
+    /// peak <see cref="InternalDetonationSpec.EffectiveBlastPeakDamage"/> (20 + 45 ∛kg HP), falling as (1 − d/r)², a quarter behind a plate.</item>
+    /// <item>Structure: <see cref="InternalBlastRays"/> rays to the nearest plate within that radius; a plate at distance d is
+    /// breached when 10.5 √(W_eff) mm RHA ≥ its RHA / cos θ, W_eff = W × min(1, (0.5 ∛W / d)³) (Hopkinson scaled distance,
+    /// as for a stand-off burst). Each plate counts once.</item>
+    /// <item>Fragments (optional): as a contact burst's, from the burst point, until stopped.</item>
+    /// </list>
+    /// </summary>
+    public HitReplay3D Detonate(ShipModel ship, ShipDamageState state, InternalDetonationSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        if (spec.ModuleIndex < 0 || spec.ModuleIndex >= ship.Modules.Count)
+            throw new ArgumentOutOfRangeException(nameof(spec), spec.ModuleIndex, $"module index must be 0..{ship.Modules.Count - 1}");
+        long start = Stopwatch.GetTimestamp();
+        _ship = ship; _state = state; _p = null!;
+        _rng = new DetRng(spec.Seed);
+        _detonations.Clear();
+        var mod = ship.Modules[spec.ModuleIndex];
+        var point = spec.Point ?? mod.Box.Center;
+        float kg = spec.ExplosiveKg, cr = MathF.Cbrt(kg);
+        float hePen = 10.5f * MathF.Sqrt(kg);
+        _replay = new HitReplay3D
+        {
+            Seed = spec.Seed, ProjectileName = $"Internal detonation ({kg:G4} kg in {mod.Name})", Warhead = WarheadType.HE,
+            Origin = point, Direction = Vector3.UnitZ,
+        };
+        _time = 0f;
+        var e = new ReplayEvent(EventKind.InternalDetonation, 0f, point, -1, mod.Name, 0f, 0f, 0f, hePen, true, 0f, 0f,
+            $"{kg:G4} kg detonated inside {mod.Name}");
+        _replay.Events.Add(e);
+        _replay.FirstImpact = e;
+        _replay.Verdict = ShotVerdict.InternalDetonation;
+
+        if (spec.DestroysModule && state.Hp[spec.ModuleIndex] > 0f)
+            DamageModule(spec.ModuleIndex, state.Hp[spec.ModuleIndex], 0f, SegmentKind.Detonation, point);
+        if (RecordBreaches) ModuleBreach(spec.ModuleIndex, point, MathF.Min(1f, 0.2f + 0.35f * cr), SegmentKind.Detonation);
+
+        float radius = spec.EffectiveBlastRadiusM;
+        Overpressure(point, radius, spec.EffectiveBlastPeakDamage, 0f, SegmentKind.Detonation);
+
+        // Structure: open what the charge can breach at its distance.
+        var opened = new HashSet<int>();
+        float near = 0.5f * cr;
+        for (int i = 0; i < InternalBlastRays; i++)
+        {
+            var d = SphereDir();
+            var h = ship.Bvh.RaycastFirstPlate(point, d, 1e-3f, radius);
+            float len = h?.T ?? radius;
+            _replay.Segments.Add(new ReplaySegment(SegmentKind.Detonation, point, point + d * len, 0f, len / 1200f));
+            if (h == null || !opened.Add(h.Value.Index)) continue;
+            var plate = ship.Plates[h.Value.Index];
+            float dist = MathF.Max(h.Value.T, 1e-3f);
+            float share = dist > near ? MathF.Pow(near / dist, 3f) : 1f;
+            float pen = 10.5f * MathF.Sqrt(kg * share);
+            float cos = MathF.Max(MathF.Abs(Vector3.Dot(d, plate.Normal)), MinCos);
+            float eff = plate.RhaThicknessMm / cos;
+            var at = point + d * h.Value.T;
+            state.PlateHits[plate.Index]++;
+            bool breached = pen >= eff;
+            _replay.Events.Add(new ReplayEvent(breached ? EventKind.Perforation : EventKind.NonPenetration, len / 1200f, at, plate.Index, plate.Name,
+                MathF.Acos(MathF.Min(cos, 1f)) * 180f / MathF.PI, plate.ThicknessMm, eff, pen, breached, 0f, 0f,
+                breached ? "Internal blast breached the plate" : "Internal blast held by the plate"));
+            if (breached && RecordBreaches) PlateBreach(plate, at, d, (0.2f + 0.35f * cr) * MathF.Cbrt(share), SegmentKind.Detonation);
+        }
+
+        if (spec.Fragments is { } f)
+        {
+            int n = Math.Min(f.Count, WarheadFragmentsSpec.MaxTraced);
+            float bundle = (float)f.Count / n, pen0 = f.PenetrationMm(f.SpeedMs), range = 2f * ship.BoundingRadius + 2f;
+            for (int i = 0; i < n; i++)
+                TraceFragment(point, SphereDir(), f.SpeedMs, f.MassKg * bundle, pen0, range, SegmentKind.BurstFragment, 0f);
+            _replay.BurstFragmentCount += f.Count;
+        }
+
+        ProcessDetonations();
+        if (_replay.Events.Count > 1)
+        {
+            var ordered = _replay.Events.OrderBy(x => x.Time).ToList();
+            _replay.Events.Clear();
+            _replay.Events.AddRange(ordered);
+        }
+        state.ShotsFired++;
+        _replay.SolveMicroseconds = Stopwatch.GetElapsedTime(start).TotalMilliseconds * 1000.0;
+        var r = _replay;
+        _replay = null!; _ship = null!; _state = null!;
+        return r;
+    }
+
     // ---------------------------------------------------------------- shell path bookkeeping
 
     private Vector3 _segStart;
