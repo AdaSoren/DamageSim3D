@@ -127,6 +127,7 @@ The presets copy the component lists and armour materials of the Pulsar4X Expans
 - **HEAT:** contact fuse. A narrow jet runs along the impact axis. It consumes plates (t_eff), loses penetration through modules and with stand-off distance, and is followed by a tight 10° spall cone.
 - **HESH:** works if the plate's lightly angle-weighted thickness is within the HESH rating. It throws an inner-face scab cone of 45° inward along the plate normal, without perforating the plate.
 - **HE:** the blast breaches plates up to `10.5·√TNT` mm RHA, throwing internal fragments plus overpressure. Otherwise the damage stays outside: blast and fragments hit exposed weapon and sensor mounts nearby.
+- **Warhead fragments** (optional `ProjectileSpec.Fragments`): a fragmentation warhead's own case fragments. With them an HE or HESH contact burst opens a plate its charge can breach, its blast goes inside, and the fragments fly until stopped. See [docs/contact-bursts.md](docs/contact-bursts.md).
 - **Hazards:**
   - Fuel tanks leak and can catch fire.
   - A magazine can cook off, chance-based on the hit and on accumulated damage. A cook-off is a chained detonation that damages neighbouring modules.

@@ -29,6 +29,52 @@ public enum ProjectileMaterial
 }
 
 /// <summary>
+/// The warhead's own case fragments (a fragmentation warhead): <see cref="Count"/> fragments of <see cref="MassKg"/> each,
+/// thrown out evenly in all directions at <see cref="SpeedMs"/> when the charge goes off. Set on
+/// <see cref="ProjectileSpec.Fragments"/> (contact bursts, HE and HESH); null keeps
+/// the solver's own fragment pattern. Bad values throw <see cref="ArgumentOutOfRangeException"/> when built.
+/// See docs/contact-bursts.md.
+/// </summary>
+public sealed record WarheadFragmentsSpec
+{
+    public WarheadFragmentsSpec(int count, float massKg, float speedMs)
+    {
+        if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count), count, "fragment count must be > 0");
+        if (!float.IsFinite(massKg) || massKg <= 0f) throw new ArgumentOutOfRangeException(nameof(massKg), massKg, "fragment mass must be a finite number > 0 kg");
+        if (!float.IsFinite(speedMs) || speedMs <= 0f) throw new ArgumentOutOfRangeException(nameof(speedMs), speedMs, "fragment speed must be a finite number > 0 m/s");
+        Count = count; MassKg = massKg; SpeedMs = speedMs;
+    }
+
+    /// <summary>Number of fragments (&gt; 0). At most <see cref="MaxTraced"/> rays are traced; each carries its share of the mass.</summary>
+    public int Count { get; }
+    /// <summary>Mass of each fragment (kg, &gt; 0).</summary>
+    public float MassKg { get; }
+    /// <summary>Speed the fragments leave the burst at (m/s, &gt; 0).</summary>
+    public float SpeedMs { get; }
+
+    /// <summary>Most fragment rays traced per burst; more fragments are bundled (each ray carries Count / rays of the mass).</summary>
+    public const int MaxTraced = 64;
+
+    /// <summary>De Marre K used for a fragment (a compact steel chunk; "verify"). Lower = better penetrator.</summary>
+    public const float FragmentDeMarreK = 2400f;
+    /// <summary>Density (kg/m³) taken for a fragment's size (steel).</summary>
+    public const float FragmentDensityKgM3 = 7850f;
+
+    /// <summary>
+    /// Penetration (mm RHA at 0°) of one fragment at <paramref name="speedMs"/>: De Marre for a sphere of the fragment's mass
+    /// in steel, P = 100 v^1.4283 m^0.7143 / (K^1.4283 d^1.0714) (d in dm). 10 g at 1.5 km/s: about 16 mm.
+    /// </summary>
+    public float PenetrationMm(float speedMs)
+    {
+        if (speedMs <= 0f) return 0f;
+        double d = 2 * Math.Cbrt(3 * MassKg / (4 * Math.PI * FragmentDensityKgM3)) * 10; // dm
+        return (float)(100.0 * Math.Pow(speedMs, 1.4283) * Math.Pow(MassKg, 0.7143) / (Math.Pow(FragmentDeMarreK, 1.4283) * Math.Pow(d, 1.0714)));
+    }
+
+    public float KineticEnergyJ => 0.5f * Count * MassKg * SpeedMs * SpeedMs;
+}
+
+/// <summary>
 /// Everything the solver needs to know about one round. Units: mm, kg, m/s, m. The penetrator material is, first given wins,
 /// <see cref="CustomMaterial"/> (a <see cref="MaterialSpec"/>, e.g. a Pulsar4X MaterialProfile), <see cref="MaterialKey"/> (a
 /// key of the target ship's material table or of the materials database), the legacy <see cref="Material"/> (its key), or the
@@ -56,6 +102,14 @@ public sealed record ProjectileSpec(
 
     /// <summary>Penetrator material by key (resolved when fired, see <see cref="ShipModel.ResolveProjectile"/>). Used when <see cref="CustomMaterial"/> is null.</summary>
     public string? MaterialKey { get; init; }
+
+    /// <summary>
+    /// The warhead's own case fragments (HE and HESH contact bursts). Null (default): as before, the solver throws its own
+    /// pattern. Set: the burst opens a plate its charge can breach (<see cref="HeBlastPenetrationMm"/> ≥ the plate's RHA, HESH
+    /// too), its blast goes inside through the hole, and these fragments fly from the burst point until they are stopped
+    /// (through the hole, or perforating the plate when it holds). See docs/contact-bursts.md.
+    /// </summary>
+    public WarheadFragmentsSpec? Fragments { get; init; }
 
     /// <summary>The penetrator numbers in use (<see cref="MaterialSpec.Projectile"/> of the resolved material). Unresolved round: InvalidOperationException.</summary>
     public ProjectileMaterialData MaterialData => CustomMaterial?.Projectile ?? throw new InvalidOperationException(
@@ -135,6 +189,7 @@ public sealed record ProjectileSpec(
         h.Add(ExplosiveKg); h.Add(FuseSensitivityMm); h.Add(FuseDelayM); h.Add(HeatPenetrationMm); h.Add(HeshPenetrationMm);
         if (MaterialKey != null) { h.Add("key"); h.Add(MaterialKey); }
         if (CustomMaterial != null) { h.Add("mat"); h.Add((long)CustomMaterial.ContentHash()); }
+        if (Fragments is { } f) { h.Add("frag"); h.Add(f.Count); h.Add(f.MassKg); h.Add(f.SpeedMs); }
         return h.Value;
     }
 }

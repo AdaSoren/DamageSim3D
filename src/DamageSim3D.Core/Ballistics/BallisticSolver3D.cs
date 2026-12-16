@@ -826,6 +826,12 @@ public sealed class BallisticSolver3D
     private void HeshImpact(Vector3 point, Vector3 dir, in Plate plate, PlateImpact imp, float time)
     {
         var p = _p;
+        // A contact charge with its own fragments that overmatches the plate blows it in, like HE (docs/contact-bursts.md).
+        if (p.Fragments != null && imp.FromOutside && p.HeBlastPenetrationMm >= imp.RhaMm)
+        {
+            HeBlast(point, plate, imp, time, breachAllowed: true);
+            return;
+        }
         float tnt = MathF.Max(p.ExplosiveKg, 0.05f);
         // HESH is only mildly angle-sensitive: the charge squashes onto the face.
         float eff = imp.RhaMm / MathF.Pow(MathF.Max(imp.CosAngle, MinCos), 0.35f);
@@ -849,6 +855,7 @@ public sealed class BallisticSolver3D
             }
             _replay.SpallFragmentCount += n;
         }
+        if (p.Fragments is { } frags) WarheadFragments(point, plate, imp, breached: false, frags, time);
         ExternalBlast(point, plate.Normal, tnt * 0.5f, time);
     }
 
@@ -860,10 +867,21 @@ public sealed class BallisticSolver3D
         float hePen = p.HeBlastPenetrationMm;
         bool breach = breachAllowed && imp.FromOutside && hePen >= imp.RhaMm;
         var e = new ReplayEvent(EventKind.HeBlast, time, point, plate.Index, plate.Name, imp.AngleDeg, imp.NominalMm, imp.RhaMm, hePen,
-            breach, p.VelocityMs, 0f, breach ? "HE breached the plate" : "HE detonated on the outer plate");
+            breach, p.VelocityMs, 0f, breach ? (p.Warhead == WarheadType.HE ? "HE breached the plate" : "Contact charge breached the plate")
+                : "HE detonated on the outer plate");
         _replay.Events.Add(e);
-        if (p.Warhead == WarheadType.HE) SetFirstImpact(e, breach ? ShotVerdict.HeBreach : ShotVerdict.HeExternal);
-        if (breach)
+        if (p.Warhead is WarheadType.HE or WarheadType.HESH) SetFirstImpact(e, breach ? ShotVerdict.HeBreach : ShotVerdict.HeExternal);
+        if (p.Fragments is { } frags)
+        {
+            // The caller's warhead: its own fragments instead of the solver's pattern, and the blast inside through the hole.
+            if (breach)
+            {
+                if (RecordBreaches) PlateBreach(plate, point, -plate.Normal, 0.2f + 0.35f * cr, SegmentKind.BurstFragment);
+                Overpressure(point - plate.Normal * 0.3f, 0.8f + 1.4f * cr, 20f + 45f * cr, time, SegmentKind.BurstFragment);
+            }
+            WarheadFragments(point, plate, imp, breach, frags, time);
+        }
+        else if (breach)
         {
             if (RecordBreaches) PlateBreach(plate, point, -plate.Normal, 0.2f + 0.35f * cr, SegmentKind.BurstFragment);
             var nIn = -plate.Normal;
@@ -880,6 +898,45 @@ public sealed class BallisticSolver3D
             Overpressure(point + nIn * 0.3f, 0.8f + 1.4f * cr, 20f + 45f * cr, time, SegmentKind.BurstFragment);
         }
         ExternalBlast(point, plate.Normal, tnt, time);
+    }
+
+    /// <summary>
+    /// The caller's warhead fragments (<see cref="ProjectileSpec.Fragments"/>) from a burst at <paramref name="point"/> on
+    /// <paramref name="plate"/>: evenly in all directions; those heading outward leave; those heading in go through the hole
+    /// when <paramref name="breached"/>, else must perforate the plate (t_RHA / cos θ) with their own penetration. Inside they
+    /// fly until stopped (<see cref="TraceFragment"/>), up to the ship's diameter. At most <see cref="WarheadFragmentsSpec.MaxTraced"/>
+    /// rays; each carries Count / rays of the fragments' mass for damage.
+    /// </summary>
+    private void WarheadFragments(Vector3 point, in Plate plate, PlateImpact imp, bool breached, WarheadFragmentsSpec f, float time)
+    {
+        int n = Math.Min(f.Count, WarheadFragmentsSpec.MaxTraced);
+        float bundle = (float)f.Count / n;
+        var nIn = imp.FromOutside || plate.Kind != PlateKind.Hull ? -plate.Normal : plate.Normal;
+        float pen0 = f.PenetrationMm(f.SpeedMs);
+        float range = 2f * _ship.BoundingRadius + 2f;
+        var inner = point + nIn * 0.02f;
+        for (int i = 0; i < n; i++)
+        {
+            var d = SphereDir();
+            float cos = Vector3.Dot(d, nIn);
+            if (cos <= 0.02f)
+            {
+                float len = 3f;
+                _replay.Segments.Add(new ReplaySegment(SegmentKind.HeFragment, point, point + d * len, time, time + len / f.SpeedMs));
+                continue;
+            }
+            float pen = pen0;
+            if (!breached)
+            {
+                float eff = plate.RhaThicknessMm / MathF.Max(cos, MinCos);
+                if (pen < eff) continue;   // stopped by the plate
+                if (RecordBreaches) PlateBreach(plate, point, d, 0.02f, SegmentKind.BurstFragment);
+                pen -= eff;
+            }
+            float speed = f.SpeedMs * MathF.Sqrt(MathF.Max(pen / MathF.Max(pen0, 1e-6f), 0f));
+            TraceFragment(inner, d, speed, f.MassKg * bundle, pen, range, SegmentKind.BurstFragment, time);
+        }
+        _replay.BurstFragmentCount += f.Count;
     }
 
     /// <summary>Blast and fragments outside the hull: damages exposed mounts (weapons, sensors) near the burst.</summary>
