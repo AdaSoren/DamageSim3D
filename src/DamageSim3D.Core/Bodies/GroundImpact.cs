@@ -58,11 +58,11 @@ public sealed record GroundImpactOptions
     public double BrecciaVolumeCoefficient { get; init; } = 0.032;
     /// <summary>Breccia lens thickness t_br = this × V_br (d_tc + h) / (d_tc D_fr²) (Collins: 2.8).</summary>
     public double BrecciaThicknessCoefficient { get; init; } = 2.8;
-    /// <summary>Complex final depth d = c (D_fr / 1 km)^p km (Collins, Earth fit: c = 0.4, p = 0.3).</summary>
+    /// <summary>Complex final depth d = c (D_fr / 1 km)^p km (Collins et al. 2005, Earth fit: d_fr = 0.4 D_fr^0.3).</summary>
     public double ComplexDepthCoefficientKm { get; init; } = 0.4;
     /// <inheritdoc cref="ComplexDepthCoefficientKm"/>
     public double ComplexDepthExponent { get; init; } = 0.3;
-    /// <summary>Impact melt volume V_m = this × E sin θ (m³, E in J; Collins: 8.9e-12, for rock; "verify" for other targets).</summary>
+    /// <summary>Impact melt volume V_m = this × E sin θ (m³, E in J; Collins et al. 2005, eq. for V_m = 8.9e-12 E sin θ, for rock; "verify" for other targets).</summary>
     public double MeltVolumePerJoule { get; init; } = 8.9e-12;
     /// <summary>
     /// Radius of the flat floor of a complex crater, and of the melt lens of a simple one, as a share of the final radius
@@ -71,7 +71,7 @@ public sealed record GroundImpactOptions
     public double FloorRadiusFraction { get; init; } = 0.5;
     /// <summary>Fallback breccia over a complex crater's floor, as a share of its final depth (default 0.1, "verify": drawn shape only).</summary>
     public double ComplexFallbackDepthFraction { get; init; } = 0.1;
-    /// <summary>Continuous ejecta blanket edge, in final-crater radii from the centre (default 2, "verify": about one radius beyond the rim, Melosh 1989).</summary>
+    /// <summary>Continuous ejecta blanket edge, in final-crater radii from the centre (default 2: Collins et al. 2005 take ranges under two crater radii as the continuous ejecta blanket, citing Melosh 1989, p. 90).</summary>
     public double ContinuousBlanketRadii { get; init; } = 2;
     /// <summary>Depth of the fractured rock under the crater floor, in transient depths (default 1, "verify": drawn shape only).</summary>
     public double FractureDepthFactor { get; init; } = 1;

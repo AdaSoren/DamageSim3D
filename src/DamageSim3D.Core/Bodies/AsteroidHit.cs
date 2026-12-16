@@ -341,7 +341,7 @@ public static class AsteroidHit
         double r = Math.Min(rg, rs) * radiusFactor;
         bool limited = r > rCap;
         if (limited) r = rCap;
-        double x0 = s.N1 * a, x1 = s.N2 * r;
+        double x0 = s.N1 * a, x1 = s.N2For(regime == CraterRegime.Strength) * r;
         if (!(x1 > x0)) return new CraterOutcome(r, regime, limited, 0, 0, 0, rg, rs);
         double coef = 3 * s.K * m / (4 * Math.PI) * ratio;
         double n13 = s.N1 * s.N1 * s.N1;

@@ -54,7 +54,7 @@ straight down the local normal). All result vectors are in this frame.
 | `Porosity` | 0 ≤ φ < 1; picks the default scaling set | |
 | `StrengthPa` | crater strength Y (cohesion); 0 = strengthless | finite, ≥ 0 |
 | `Structure` | `Monolith` (can shatter) or `RubblePile` | |
-| `Scaling` | `EjectaScaling` (μ, ν, k, C1, H1, H2, n1, n2, p); null = by porosity | checked when used |
+| `Scaling` | `EjectaScaling` (μ, ν, k, C1, H1, H2, n1, n2, p, plus optional `N2Strength`); null = by porosity | checked when used |
 | `CatastrophicDisruptionJPerKg` | fixed Q*_D; null = the law in the options | finite, > 0 |
 
 `BodyHitSpec` (factories `Kinetic`, `Nuclear`, `Chemical`, `Missile`; `with` for the rest):
@@ -86,7 +86,7 @@ travel direction that does not enter the surface, or a stand-off missile throws 
    the depth-of-burst curve G(λ), λ = d / W^⅓ (m kg^−⅓). Below the camouflet depth the burst is contained: there is no crater,
    and all the energy goes into the body.
 5. **Nuclear stand-off:** a surface integral (48 × 96 cells) over the part of the ellipsoid seen from the burst. Each cell
-   gets fluence E cos i / 4πd². The X-ray and neutron shares heat layers of 0.02 and 300 kg/m², and the layer (or the part of
+   gets fluence E cos i / 4πd². The X-ray and neutron shares heat layers of 0.02 and 170 kg/m², and the layer (or the part of
    it the energy can vaporise at 1e7 J/kg) blows off. The impulse per area is √(2 η m_b e) with η = 0.3, into the surface.
    The blow-off all escapes. 1 % of the deposited energy reaches the interior as a shock (that is what is compared with
    Q*_D).
@@ -131,7 +131,7 @@ and an ejecta mass of about 0.3–0.5 %. So the default scaling is in the publis
 |---|---|---|---|---|---|
 | 1 kt nuclear, 50 m stand-off | Intact | 0.002 | – | 7.8 t (blow-off) | 0.97 mm/s |
 | 100 kt nuclear, 50 m stand-off | Eroded | 0.17 | – | 0.6 % | 62 mm/s |
-| 1 Mt nuclear, 50 m stand-off | Disrupted | 1.68 | – | 84 % | 0.46 m/s |
+| 1 Mt nuclear, 50 m stand-off | Disrupted | 1.68 | – | 84 % | 0.38 m/s |
 | 1 Mt nuclear, 150 m stand-off | Eroded | 0.67 | – | 21 % | 0.22 m/s |
 | 1 kt nuclear, contact | Eroded | 0.62 | 106 m | 18 % | 27 mm/s |
 | 100 kt / 1 Mt nuclear, contact | SuperCatastrophic | 62 / 620 | capped | ~100 % | – |
@@ -203,36 +203,53 @@ from the crater and fireball), `BlastLevelPa` (0/NaN = no dome), `ShowFireball`,
 transient depth under the floor. With water, the crater is drawn refilled. It is a picture: the colony damage model does
 the damage.
 
-## Constants ("verify" = this project's choice or a value from memory)
+## Constants ("verify" = this project's choice or a value not checked against a source)
+
+On 17 Dec 2026 the literature values were checked against the papers: Housen & Holsapple (2011)
+Table 3 (public copy of the paper), Benz & Asphaug (1999) Table 3 (arXiv:astro-ph/9907117),
+Leinhardt & Stewart (2012) eqs. 5 and 44 (arXiv:1106.6084), Collins et al. (2005), and LLNL
+reports on nuclear stand-off deflection. Checked values cite their source; "verify" stays on
+anything that is this project's choice or could not be checked.
 
 `AsteroidHitOptions` (scene 1):
 
 | option | default | flag |
 |---|---|---|
-| `Disruption` (Q*_D law) | Benz & Asphaug 1999 basalt 3 km/s: 3.5e3 J/kg, −0.38, 3e-5 J/kg, 1.36 | verify |
-| `SuperCatastrophicRatio`, `SuperCatastrophicExponent` | 1.8, −1.5 (Leinhardt & Stewart 2012) | verify |
+| `Disruption` (Q*_D law) | Benz & Asphaug 1999 basalt 3 km/s: 3.5e3 J/kg, −0.38, 3e-5 J/kg, 1.36 | checked: Table 3 gives Q0 3.5e7 erg/g, B 0.3 erg cm³/g², a −0.38, b 1.36 (1 erg/g = 1e-4 J/kg) |
+| `SuperCatastrophicRatio`, `SuperCatastrophicExponent` | 1.8, −1.5 (Leinhardt & Stewart 2012) | checked: eqs. 5 and 44, and §4.1 (onset where M_lr < 0.1 M_tot, Q/Q* > 1.8) |
 | `ErosionOnsetRatio` | 0.1 | verify (this project) |
-| `EjectaLaunchAngleDeg`, `UseSpeedAtInfinity` | 45°, true | verify |
+| `EjectaLaunchAngleDeg`, `UseSpeedAtInfinity` | 45°, true | 45° checked (Housen & Holsapple 2011 assume a 45° launch angle); speed at infinity is this project's choice (verify) |
 | `CraterDepthToDiameter`, `CraterCapRadiusFraction`, `DamageZoneRadiusFactor` | 0.2, 1, 2 | verify |
 | `ExplosionEquivalentSpeedMs` | 5,000 m/s | verify |
 | `ChemicalContactCoupling`, `NuclearContactCoupling` | 0.5, 0.5 | verify |
 | `OptimumScaledDepth`, `DepthOfBurstMaxCraterFactor`, `CamoufletScaledDepth` | 0.8, 2.0, 2.4 (as `ImpactEffectOptions`) | verify |
-| `XRayFraction`, `NeutronFraction` | 0.7, 0.1 | verify |
-| `XRayDepositionKgM2`, `NeutronDepositionKgM2` | 0.02, 300 kg/m² | verify |
+| `XRayFraction`, `NeutronFraction` | 0.7, 0.1 | X-rays 0.7 checked (Santistevan et al. 2026, PSJ 7, 196, citing Glasstone & Dolan 1977: about 70–80 %); neutrons 0.1 verify |
+| `XRayDepositionKgM2`, `NeutronDepositionKgM2` | 0.02, 170 kg/m² | neutrons 170 checked (17 g/cm² penetration depth, Dearborn & Bruck Syal 2011, LLNL-PROC-485160; was 300); X-rays 0.02 verify |
 | `BlowOffEnergyJPerKg`, `BlowOffEfficiency` | 1e7 J/kg, 0.3 | verify |
 | `StandoffBulkCoupling` | 0.01 | verify (this project; drives stand-off Q) |
 | `ChemicalProductEfficiency` | 0.5 | verify |
 | `MinCraterScalingSpeedMs` | 1,000 m/s | verify |
 | `TntJoulesPerKg`, `GravitationalConstant` | 4.184e6, 6.674e-11 | |
 
-`EjectaScaling` sets (Housen & Holsapple 2011 Table 3, from memory, verify), μ / ν / k / C1 / H1 / H2 / n1 / n2 / p:
-`NonPorous` (porosity < 0.2) 0.55 / 0.4 / 0.3 / 1.5 / 0.68 / 1.1 / 1.2 / 1.3 / 0.5; `Granular` (to 0.45) 0.41 / 0.4 / 0.3 /
-0.55 / 0.59 / 0.4 / 1.2 / 1.3 / 0.3; `HighlyPorous` 0.35 / 0.4 / 0.32 / 0.6 / 0.59 / 0.81 / 1.2 / 1.3 / 0.2. The porosity band
-edges are this project's choice.
+`EjectaScaling` sets (Housen & Holsapple 2011 Table 3, checked), μ / ν / k / C1 / H1 / H2 / n1 / n2 (gravity) / n2,S / p.
+Table 3 gives n2 separately for the gravity regime (n2,G) and the strength regime (n2,S); `N2` is n2,G and the optional
+`N2Strength` is n2,S (NaN = use `N2` in both regimes, which is how caller sets made before this option behave).
+
+| set | curve in Table 3 | μ | ν | k | C1 | H1 | H2 | n1 | n2 (gravity) | `N2Strength` | p |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `NonPorous` (porosity < 0.2) | C2, rock, ≈ 0 % | 0.55 | 0.4 | 0.3 | 1.5 | 0.68 (borrowed from C1, water) | 1.1 | 1.2 | 1.5 | 1 | 0.5 |
+| `Granular` (to 0.45) | C4, C5, sand, 35 ± 5 % | 0.41 | 0.4 | 0.3 | 0.55 | 0.59 | 0.4 (borrowed from C7, sand/fly ash) | 1.2 | 1.3 | not set (1.3 used) | 0.3 |
+| `HighlyPorous` | C8, perlite/sand, 60 % | 0.35 | 0.4 | 0.32 | 0.6 | 0.59 (borrowed from sand) | 0.81 | 1.2 | 1.3 (borrowed from sand) | 1 | 0.2 |
+
+All cases in Table 3 use ν = 0.4 and n1 = 1.2. Changed on 17 Dec 2026: `NonPorous` n2 1.3 -> 1.5 in the gravity regime and
+1 in the strength regime; `HighlyPorous` n2 1.3 -> 1 in the strength regime. Borrowed values stay "verify". The porosity
+band edges 0.2 / 0.45 are this project's choice (verify).
 
 `GroundImpactOptions` (scene 2): Collins' 1.25, 1.17/1.13, 0.07, 0.032, 2.8, 0.4/0.3 (Earth fit) and 8.9e-12 (rock). This
 project's: `FloorRadiusFraction` 0.5, `ComplexFallbackDepthFraction` 0.1, `ContinuousBlanketRadii` 2 and
-`FractureDepthFactor` 1 (all verify, drawing only, except the blanket edge). `EffectOptions` passes through to `ImpactEffects`.
+`FractureDepthFactor` 1 (`FloorRadiusFraction`, `ComplexFallbackDepthFraction` and `FractureDepthFactor` stay verify, drawing only). `ContinuousBlanketRadii` 2 is checked: Collins et al. (2005) take
+ranges under two crater radii as the continuous ejecta blanket, citing Melosh (1989, p. 90). The complex depth
+0.4 D^0.3 km, D_c 3.2 km on Earth and melt 8.9e-12 E sin θ are Collins et al. (2005). `EffectOptions` passes through to `ImpactEffects`.
 
 ## Limits
 

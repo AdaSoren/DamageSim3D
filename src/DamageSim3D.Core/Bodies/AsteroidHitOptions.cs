@@ -2,7 +2,7 @@ namespace DamageSim3D.Core.Bodies;
 
 /// <summary>
 /// Every tunable number of the asteroid hit scene (<see cref="AsteroidHit"/>). All are this project's choices or values from
-/// memory, flagged "verify" where so; pass your own instance (<c>AsteroidHitOptions.Default with { ... }</c>) to change them.
+/// memory, flagged "verify" where so (values checked against the literature on 17 Dec 2026 cite their source); pass your own instance (<c>AsteroidHitOptions.Default with { ... }</c>) to change them.
 /// See docs/body-scenes.md, "Constants".
 /// </summary>
 public sealed record AsteroidHitOptions
@@ -19,7 +19,8 @@ public sealed record AsteroidHitOptions
     public DisruptionLaw Disruption { get; init; } = DisruptionLaw.BenzAsphaugBasalt3Kms;
     /// <summary>
     /// Largest remnant after Leinhardt &amp; Stewart (2012): M_lr / M = 1 − ½ Q/Q*_D below <see cref="SuperCatastrophicRatio"/>
-    /// (1.8), and 0.1 (Q/Q*_D ÷ 1.8)^η above it, η = <see cref="SuperCatastrophicExponent"/> (−1.5). "verify".
+    /// (1.8), and 0.1 (Q/Q*_D ÷ 1.8)^η above it, η = <see cref="SuperCatastrophicExponent"/> (−1.5). Leinhardt &amp; Stewart (2012),
+    /// ApJ 745, 79, eqs. 5 and 44 (arXiv:1106.6084).
     /// </summary>
     public double SuperCatastrophicRatio { get; init; } = 1.8;
     /// <inheritdoc cref="SuperCatastrophicRatio"/>
@@ -34,8 +35,8 @@ public sealed record AsteroidHitOptions
     // ---------------------------------------------------------------- ejecta and momentum
     /// <summary>
     /// Ejecta launch angle above the local surface (degrees). Only the normal component of the escaping ejecta's momentum,
-    /// × sin(angle), pushes the body (the cone's sideways parts cancel). Default 45 ("verify": typical ejection angle in
-    /// experiments, Housen &amp; Holsapple 2011).
+    /// × sin(angle), pushes the body (the cone's sideways parts cancel). Default 45 (the launch angle
+    /// assumed by Housen &amp; Holsapple 2011, which also notes experiments with ejecta leaving near 45°).
     /// </summary>
     public double EjectaLaunchAngleDeg { get; init; } = 45;
     /// <summary>
@@ -82,14 +83,14 @@ public sealed record AsteroidHitOptions
     public double TntJoulesPerKg { get; init; } = DefaultTntJoulesPerKg;
 
     // ---------------------------------------------------------------- nuclear stand-off
-    /// <summary>Share of a nuclear yield emitted as X-rays (default 0.7, "verify").</summary>
+    /// <summary>Share of a nuclear yield emitted as X-rays (default 0.7; Santistevan et al. 2026, PSJ 7, 196, citing Glasstone &amp; Dolan 1977: about 70–80 %).</summary>
     public double XRayFraction { get; init; } = 0.7;
     /// <summary>Share of a nuclear yield emitted as neutrons (default 0.1, "verify": a few % for fission, 20–30 % for enhanced devices).</summary>
     public double NeutronFraction { get; init; } = 0.1;
     /// <summary>Areal mass (kg/m²) of the surface layer that absorbs the X-rays (default 0.02, "verify": keV X-rays in silicates, about 10 µm).</summary>
     public double XRayDepositionKgM2 { get; init; } = 0.02;
-    /// <summary>Areal mass (kg/m²) of the layer that absorbs the neutrons (default 300, "verify": about 30 g/cm², 14 MeV neutrons in rock).</summary>
-    public double NeutronDepositionKgM2 { get; init; } = 300;
+    /// <summary>Areal mass (kg/m²) of the layer that absorbs the neutrons (default 170: the 17 g/cm² penetration depth of energetic neutrons of Dearborn &amp; Bruck Syal 2011, LLNL-PROC-485160).</summary>
+    public double NeutronDepositionKgM2 { get; init; } = 170;
     /// <summary>Specific energy (J/kg) to vaporise surface material and blow it off (default 1e7, "verify": silicates ≈ 10–15 MJ/kg).</summary>
     public double BlowOffEnergyJPerKg { get; init; } = 1.0e7;
     /// <summary>

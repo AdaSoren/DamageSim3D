@@ -29,20 +29,41 @@ public enum BodyStructure
 
 /// <summary>
 /// Point-source crater and ejecta scaling constants of the target, after Housen &amp; Holsapple (2011), "Ejecta from impact
-/// craters", Icarus 211, Table 3 (values from memory: "verify"). μ and ν are the coupling exponents, K (k in the paper) sets the
+/// craters", Icarus 211, Table 3 (checked against the paper, 17 Dec 2026). μ and ν are the coupling exponents, K (k in the paper) sets the
 /// ejecta mass, C1 the ejecta speed, H1 the crater size in the gravity regime and H2 in the strength regime; ejecta leave
-/// between N1 × the impactor radius and N2 × the crater radius, and P shapes the speed drop near the rim.
+/// between N1 × the impactor radius and N2 × the crater radius, and P shapes the speed drop near the rim. Table 3 gives n2
+/// separately for the two regimes: <see cref="N2"/> is the gravity-regime value (n2,G) and <see cref="N2Strength"/> the
+/// strength-regime one (n2,S); where the table leaves one out, the other regime's value is borrowed (noted on each set).
 /// <see cref="FromPorosity"/> picks one of three documented sets; any caller set can be passed on <see cref="BodySpec.Scaling"/>.
 /// Bad values throw <see cref="ArgumentOutOfRangeException"/> when used.
 /// </summary>
 public sealed record EjectaScaling(double Mu, double Nu, double K, double C1, double H1, double H2, double N1, double N2, double P)
 {
-    /// <summary>Non-porous rock (H&amp;H 2011 case C2, basalt; H1 from case C1, water; "verify").</summary>
-    public static readonly EjectaScaling NonPorous = new(0.55, 0.4, 0.3, 1.5, 0.68, 1.1, 1.2, 1.3, 0.5);
-    /// <summary>Granular, moderately porous target (H&amp;H 2011 cases C4 sand and C6 sand/fly ash; "verify").</summary>
+    /// <summary>
+    /// n2 in the strength regime (n2,S of Housen &amp; Holsapple 2011 Table 3): ejecta reach this × the crater radius.
+    /// NaN (default) = use <see cref="N2"/> in both regimes, as before this option existed.
+    /// </summary>
+    public double N2Strength { get; init; } = double.NaN;
+
+    /// <summary>n2 used for a crater of the given regime: <see cref="N2Strength"/> in the strength regime when it is set, else <see cref="N2"/>.</summary>
+    public double N2For(bool strengthRegime) => strengthRegime && double.IsFinite(N2Strength) ? N2Strength : N2;
+
+    /// <summary>
+    /// Non-porous rock (H&amp;H 2011 Table 3, curve C2, rock, porosity ≈ 0): μ 0.55, ν 0.4, k 0.3, C1 1.5, H2 1.1, n1 1.2,
+    /// n2,G 1.5, n2,S 1, p 0.5. H1 is not given for rock; the water value of curve C1 (0.68) is borrowed.
+    /// </summary>
+    public static readonly EjectaScaling NonPorous = new(0.55, 0.4, 0.3, 1.5, 0.68, 1.1, 1.2, 1.5, 0.5) { N2Strength = 1.0 };
+    /// <summary>
+    /// Granular, moderately porous target (H&amp;H 2011 Table 3, curves C4 and C5, sand, 35 ± 5 %): μ 0.41, ν 0.4, k 0.3,
+    /// C1 0.55, H1 0.59, n1 1.2, n2,G 1.3, p 0.3. H2 and n2,S are not given for sand; H2 0.4 is borrowed from curve C7
+    /// (sand/fly ash, 45 %) and n2,G 1.3 is used in the strength regime too.
+    /// </summary>
     public static readonly EjectaScaling Granular = new(0.41, 0.4, 0.3, 0.55, 0.59, 0.4, 1.2, 1.3, 0.3);
-    /// <summary>Highly porous target (H&amp;H 2011 case C7 perlite/sand; H1 from sand; "verify").</summary>
-    public static readonly EjectaScaling HighlyPorous = new(0.35, 0.4, 0.32, 0.6, 0.59, 0.81, 1.2, 1.3, 0.2);
+    /// <summary>
+    /// Highly porous target (H&amp;H 2011 Table 3, curve C8, perlite/sand, 60 %): μ 0.35, ν 0.4, k 0.32, C1 0.6, H2 0.81,
+    /// n1 1.2, n2,S 1, p 0.2. H1 and n2,G are not given; H1 0.59 and n2,G 1.3 are borrowed from sand (curves C4, C5).
+    /// </summary>
+    public static readonly EjectaScaling HighlyPorous = new(0.35, 0.4, 0.32, 0.6, 0.59, 0.81, 1.2, 1.3, 0.2) { N2Strength = 1.0 };
 
     /// <summary>Porosity below which <see cref="FromPorosity"/> gives <see cref="NonPorous"/> (default band edge, this project's choice).</summary>
     public const double GranularFromPorosity = 0.2;
@@ -59,6 +80,7 @@ public sealed record EjectaScaling(double Mu, double Nu, double K, double C1, do
         if (!(Mu > 0 && Mu < 1)) throw new ArgumentOutOfRangeException(nameof(Mu), Mu, "μ must be between 0 and 1");
         if (!(Nu >= 0 && Nu < 1)) throw new ArgumentOutOfRangeException(nameof(Nu), Nu, "ν must be between 0 and 1");
         Pos(K, nameof(K)); Pos(C1, nameof(C1)); Pos(H1, nameof(H1)); Pos(H2, nameof(H2)); Pos(N1, nameof(N1)); Pos(N2, nameof(N2));
+        if (!double.IsNaN(N2Strength)) Pos(N2Strength, nameof(N2Strength));
         if (!(P >= 0 && double.IsFinite(P))) throw new ArgumentOutOfRangeException(nameof(P), P, "p must be a finite number ≥ 0");
     }
 }
@@ -67,12 +89,12 @@ public sealed record EjectaScaling(double Mu, double Nu, double K, double C1, do
 /// Catastrophic-disruption threshold law Q*_D(R) = Qs (R / 1 cm)^a + B (ρ / 1000 kg m⁻³) (R / 1 cm)^b (J/kg), the form of
 /// Benz &amp; Asphaug (1999). The first term is the strength regime (also the shattering threshold Q*_S of a monolith), the
 /// second the gravity regime. Default: their basalt at 3 km/s (Q0 = 3.5e7 erg/g, a = −0.38, B = 0.3 erg cm³ g⁻², b = 1.36),
-/// converted to J/kg ("verify", from memory). Pass any other law on <see cref="AsteroidHitOptions.Disruption"/>, or a fixed
+/// converted to J/kg (checked against Table 3 of the paper, arXiv:astro-ph/9907117, 17 Dec 2026). Pass any other law on <see cref="AsteroidHitOptions.Disruption"/>, or a fixed
 /// value on <see cref="BodySpec.CatastrophicDisruptionJPerKg"/>.
 /// </summary>
 public sealed record DisruptionLaw(double StrengthCoefficientJPerKg, double StrengthExponent, double GravityCoefficientJPerKg, double GravityExponent)
 {
-    /// <summary>Benz &amp; Asphaug (1999) basalt, 3 km/s ("verify").</summary>
+    /// <summary>Benz &amp; Asphaug (1999) basalt, 3 km/s (Table 3: Q0 3.5e7 erg/g, B 0.3 erg cm³/g², a −0.38, b 1.36).</summary>
     public static readonly DisruptionLaw BenzAsphaugBasalt3Kms = new(3.5e3, -0.38, 0.3e-4, 1.36);
 
     /// <summary>Strength term (J/kg): the energy that shatters a monolith of this radius (Q*_S).</summary>
