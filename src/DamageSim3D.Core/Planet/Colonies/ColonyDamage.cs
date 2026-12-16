@@ -21,7 +21,16 @@ public sealed record ColonyExposure(
     double FireballVisibleFraction,
     double EffectiveMagnitude,
     double Mercalli,
-    double SeismicArrivalS);
+    double SeismicArrivalS,
+    // Angle (0–180°) between the colony's bearing from the impact point and the downrange direction (0 = straight
+    // downrange, 180 = straight up-range); NaN when the impactor has no heading.
+    double DownrangeAngleDeg = double.NaN,
+    // Distance (m) from ground zero of the air burst (the point under it); NaN without an air burst.
+    double AirBurstDistanceM = double.NaN,
+    // The air burst's own overpressure (Pa) and heat (J/m², physical, not threshold-scaled) at the colony centre; 0 without one.
+    // OverpressurePa is the larger of this and the ground impact's; ThermalJPerM2 is the sum of both sources' heat.
+    double AirBurstOverpressurePa = 0,
+    double AirBurstThermalJPerM2 = 0);
 
 /// <summary>One mechanism's share of the damage to a colony.</summary>
 public sealed record MechanismDamage(
@@ -33,7 +42,11 @@ public sealed record MechanismDamage(
     // This mechanism's part of the combined casualties (shares add up to <see cref="ColonyDamageReport.CasualtyFraction"/>).
     double CasualtyShare,
     // This mechanism's part of the combined destroyed structures.
-    double DestroyedShare);
+    double DestroyedShare,
+    // Share of this mechanism's intensity at the colony centre that came from the air burst (0–1): airblast 1 when the air
+    // burst's peak overpressure is the larger one, heat the air burst's part of the (threshold-scaled) heat; 0 for the
+    // crater, ejecta and shaking, and without an air burst.
+    double AirBurstShare = 0);
 
 /// <summary>Damage to one kind of structure in a colony.</summary>
 public sealed record StructureDamage(
@@ -66,7 +79,9 @@ public sealed record ColonyDamageReport(
     DamageMechanism MainCause,
     ColonyDamageLevel Level,
     IReadOnlyList<StructureDamage> Structures,
-    IReadOnlyList<MechanismDamage> Mechanisms)
+    IReadOnlyList<MechanismDamage> Mechanisms,
+    // True when the impact had an air burst (ImpactorSpec.AirBurst) whose blast or heat reached this colony.
+    bool AirBurstApplied = false)
 {
     public double DistanceM => Exposure.DistanceM;
 }
@@ -81,13 +96,35 @@ public sealed record ColonyImpactContext(
     // Where the crater and ejecta numbers came from (for reports).
     string Source)
 {
-    /// <summary>A context from closed-form scaling only (no simulation run): Collins crater on rock and Collins ejecta law.</summary>
-    public static ColonyImpactContext ClosedForm(ImpactorSpec impactor, double impactLatDeg = 0, double impactLonDeg = 0, double planetRadiusM = 6_371_000, double gravity = 9.81)
+    /// <summary>
+    /// A context from closed-form scaling only (no simulation run): Collins crater on rock and Collins ejecta law. With an air
+    /// burst the crater is that of the remnant reaching the ground (none when everything bursts in the air).
+    /// </summary>
+    public static ColonyImpactContext ClosedForm(ImpactorSpec impactor, double impactLatDeg = 0, double impactLonDeg = 0, double planetRadiusM = 6_371_000,
+        double gravity = 9.81, ImpactEffectOptions? options = null)
     {
-        var fx = new ImpactEffects(impactor, planetRadiusM, gravity);
+        var fx = new ImpactEffects(impactor, planetRadiusM, gravity, options: options);
         double rc = 0.5 * Math.Max(fx.TransientCraterDiameterM, ImpactEffects.CollinsFinalCraterDiameterM(fx.TransientCraterDiameterM));
-        return new ColonyImpactContext(fx, rc, impactLatDeg, impactLonDeg, "closed form (Collins crater scaling and ejecta law)");
+        return new ColonyImpactContext(fx, rc, impactLatDeg, impactLonDeg, "closed form (Collins crater scaling and ejecta law)" + Describe(fx));
     }
+
+    /// <summary>"" for a plain impact; otherwise the heading and air burst in words (appended to <see cref="Source"/>).</summary>
+    public static string Describe(ImpactEffects fx)
+    {
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        string s = "";
+        if (fx.IsOriented) s += string.Create(ci, $"; heading: comes from {Compass.Normalize(fx.Impactor.ComesFromDeg!.Value):F1}°, downrange {fx.DownrangeBearingDeg:F1}°");
+        if (fx.HasAirBurst)
+            s += string.Create(ci, $"; air burst {fx.AirBurstEnergyJ:G4} J at {fx.AirBurstHeightM:F0} m ({fx.AirBurstEnergyJ / Math.Max(fx.TotalEnergyJ, double.Epsilon):P1} of ½mv²), ground zero {fx.AirBurstGroundZeroOffsetM / 1000:F1} km up-range")
+                 + (fx.GroundImpactor is null ? ", no crater" : "");
+        return s;
+    }
+
+    /// <summary>Latitude and longitude (degrees) of the point under the air burst (the impact point without a heading or air burst).</summary>
+    public (double LatDeg, double LonDeg) AirBurstGroundZero()
+        => Effects.AirBurstGroundZeroOffsetM > 0
+            ? ColonyGeometry.Destination(ImpactLatitudeDeg, ImpactLongitudeDeg, Effects.AirBurstGroundZeroOffsetM, Effects.Impactor.ComesFromDeg!.Value, Effects.PlanetRadiusM)
+            : (ImpactLatitudeDeg, ImpactLongitudeDeg);
 }
 
 /// <summary>
@@ -118,9 +155,46 @@ public static class ColonyDamageModel
     {
         var fx = ctx.Effects;
         double rc = ctx.CraterRadiusM, rim = ImpactEffectConstants.RimZoneFactor * rc;
-        double crater = r <= rc ? 1 : r >= rim ? 0 : (rim - r) / (rim - rc);
+        double crater = rc > 0 && r <= rc ? 1 : r >= rim ? 0 : (rim - r) / (rim - rc);
         return new Intensity(crater, fx.EjectaThicknessM(r), fx.OverpressurePa(r), fx.ThermalExposure(r), fx.Mercalli(r));
     }
+
+    /// <summary>
+    /// Intensities at a point <paramref name="r"/> from the impact point at compass bearing <paramref name="bearing"/>, and
+    /// <paramref name="rAir"/> from the air burst's ground zero: used when the impactor has a heading or an air burst. Each
+    /// mechanism's distance is divided by its reach factor in that direction; the crater stays circular.
+    /// </summary>
+    private static Intensity AtOriented(ColonyImpactContext ctx, double r, double bearing, double rAir)
+    {
+        var fx = ctx.Effects;
+        double rc = ctx.CraterRadiusM, rim = ImpactEffectConstants.RimZoneFactor * rc;
+        double crater = rc > 0 && r <= rc ? 1 : r >= rim ? 0 : (rim - r) / (rim - rc);
+        double ejecta = fx.EjectaThicknessM(r / fx.ReachFactor(DamageMechanism.Ejecta, bearing));
+        double blast = fx.SurfaceBurstOverpressurePa(r / fx.ReachFactor(DamageMechanism.Airblast, bearing));
+        double heat = fx.SurfaceThermalExposure(r / fx.ReachFactor(DamageMechanism.Thermal, bearing));
+        if (fx.HasAirBurst)
+        {
+            blast = Math.Max(blast, fx.AirBurstOverpressurePa(rAir));
+            heat += fx.AirBurstThermalEquivalent(rAir);
+        }
+        return new Intensity(crater, ejecta, blast, heat, fx.Mercalli(r / fx.ReachFactor(DamageMechanism.Seismic, bearing)));
+    }
+
+    /// <summary>Where the air burst's ground zero sits relative to a colony centre, for moving footprint samples between the two frames.</summary>
+    private readonly struct AirFrame(double dist, double cosD, double sinD)
+    {
+        public readonly double Dist = dist, CosD = cosD, SinD = sinD;
+
+        /// <summary>Distance from ground zero of the point (along, right) metres from the colony centre in the impact point's frame.</summary>
+        public double DistanceOf(double along, double right)
+        {
+            double a = Dist + along * CosD - right * SinD, b = along * SinD + right * CosD;
+            return Math.Sqrt(a * a + b * b);
+        }
+    }
+
+    /// <summary>Compass bearing from the impact point of the point (a, b): a metres along the colony's bearing, b to its right.</summary>
+    private static double SampleBearing(double bearing, double a, double b) => bearing + Math.Atan2(b, a) * (180 / Math.PI);
 
     /// <summary>
     /// Logistic fragility in log space, 1 / (1 + (x50 / x)^k), written with logarithms: 1 / (1 + exp(k (ln x50 − ln x))).
@@ -197,6 +271,19 @@ public static class ColonyDamageModel
         var fx = ctx.Effects;
         var (dist, bearing) = ColonyGeometry.DistanceAndBearing(ctx.ImpactLatitudeDeg, ctx.ImpactLongitudeDeg, c.LatitudeDeg, c.LongitudeDeg, fx.PlanetRadiusM);
         int ns = c.Structures.Count;
+        // A heading or an air burst switches to the direction-aware intensities; otherwise the original circular path is used
+        // unchanged (bit for bit).
+        bool oriented = fx.IsOriented || fx.HasAirBurst;
+        var air = new AirFrame(dist, 1, 0);
+        double airDist = double.NaN;
+        if (fx.HasAirBurst)
+        {
+            var (gzLat, gzLon) = ctx.AirBurstGroundZero();
+            var (dg, bg) = ColonyGeometry.DistanceAndBearing(gzLat, gzLon, c.LatitudeDeg, c.LongitudeDeg, fx.PlanetRadiusM);
+            double delta = (bearing - bg) * (Math.PI / 180);
+            air = new AirFrame(dg, Math.Cos(delta), Math.Sin(delta));
+            airDist = dg;
+        }
 
         // People: occupancy weights (or counts) for the structures, plus the outdoor share.
         double occSum = 0, countSum = 0;
@@ -230,7 +317,9 @@ public static class ColonyDamageModel
         {
             double rr = rFoot * Math.Sqrt((sIdx + 0.5) * invN), th = sIdx * golden;
             double a = dist + rr * Math.Cos(th), b = rr * Math.Sin(th);
-            var it = new Sample(At(ctx, Math.Sqrt(a * a + b * b)));
+            var it = new Sample(oriented
+                ? AtOriented(ctx, Math.Sqrt(a * a + b * b), SampleBearing(bearing, a, b), air.DistanceOf(rr * Math.Cos(th), rr * Math.Sin(th)))
+                : At(ctx, Math.Sqrt(a * a + b * b)));
             killSample.Clear();
             double surviveAll = 1;
             // Outdoors.
@@ -298,18 +387,57 @@ public static class ColonyDamageModel
             double ka = killAlone[(int)m], da = totCount > 0 ? destroyedAloneTot[(int)m] / totCount : 0;
             double kShare = hk > 0 ? killComb * Hazard(ka) / hk : 0;
             double dShare = hd > 0 ? destroyedFrac * Hazard(da) / hd : 0;
-            mechs.Add(new MechanismDamage(m, da, ka, kShare, dShare));
+            mechs.Add(new MechanismDamage(m, da, ka, kShare, dShare, AirShare(m)));
             if (kShare > bestK) { bestK = kShare; main = m; }
             if (dShare > bestD) { bestD = dShare; mainD = m; }
         }
         if (killComb < 1e-4) main = destroyedFrac >= 1e-3 ? mainD : DamageMechanism.None;
 
-        var centre = At(ctx, dist);
-        var exposure = new ColonyExposure(dist, bearing, CraterShare(ctx, dist, rFoot), centre.Ejecta, centre.Blast, fx.PeakWindMs(dist),
-            centre.Thermal, fx.FireballVisibleFraction(dist), fx.EffectiveMagnitude(dist), centre.Mmi, ImpactEffects.SeismicArrivalS(dist));
+        var exposure = Exposure(ctx, c, dist, bearing, rFoot, airDist, out bool airApplied);
         long casualties = (long)Math.Round(killComb * c.Population);
         return new ColonyDamageReport(c.Name, c.Population, rFoot, exposure, destroyedFrac, damagedFrac, killComb, casualties, main,
-            LevelOf(destroyedFrac, damagedFrac, killComb), structs, mechs);
+            LevelOf(destroyedFrac, damagedFrac, killComb), structs, mechs, airApplied);
+
+        double AirShare(DamageMechanism m)
+        {
+            if (!fx.HasAirBurst) return 0;
+            if (m == DamageMechanism.Airblast)
+            {
+                double pa = fx.AirBurstOverpressurePa(airDist);
+                return pa > 0 && pa >= fx.SurfaceBurstOverpressurePa(dist / fx.ReachFactor(DamageMechanism.Airblast, bearing)) ? 1 : 0;
+            }
+            if (m == DamageMechanism.Thermal)
+            {
+                double ha = fx.AirBurstThermalEquivalent(airDist), hg = fx.SurfaceThermalExposure(dist / fx.ReachFactor(DamageMechanism.Thermal, bearing));
+                return ha + hg > 0 ? ha / (ha + hg) : 0;
+            }
+            return 0;
+        }
+    }
+
+    /// <summary>What arrives at the colony centre.</summary>
+    private static ColonyExposure Exposure(ColonyImpactContext ctx, ColonySite c, double dist, double bearing, double rFoot, double airDist, out bool airApplied)
+    {
+        var fx = ctx.Effects;
+        airApplied = false;
+        if (!fx.IsOriented && !fx.HasAirBurst)
+        {
+            var centre = At(ctx, dist);
+            return new ColonyExposure(dist, bearing, CraterShare(ctx, dist, rFoot), centre.Ejecta, centre.Blast, fx.PeakWindMs(dist),
+                centre.Thermal, fx.FireballVisibleFraction(dist), fx.EffectiveMagnitude(dist), centre.Mmi, ImpactEffects.SeismicArrivalS(dist));
+        }
+        double rb = dist / fx.ReachFactor(DamageMechanism.Airblast, bearing), rt = dist / fx.ReachFactor(DamageMechanism.Thermal, bearing);
+        double rs = dist / fx.ReachFactor(DamageMechanism.Seismic, bearing);
+        double ejecta = fx.EjectaThicknessM(dist / fx.ReachFactor(DamageMechanism.Ejecta, bearing));
+        double pg = fx.SurfaceBurstOverpressurePa(rb), hg = fx.SurfaceThermalExposure(rt);
+        double pa = fx.HasAirBurst ? fx.AirBurstOverpressurePa(airDist) : 0, ha = fx.HasAirBurst ? fx.AirBurstThermalExposure(airDist) : 0;
+        airApplied = fx.HasAirBurst && (pa > 0 || ha > 0);
+        double p = Math.Max(pg, pa);
+        double downrange = fx.IsOriented ? Compass.Difference(bearing, fx.DownrangeBearingDeg) : double.NaN;
+        double mag = fx.EffectiveMagnitude(rs);
+        return new ColonyExposure(dist, bearing, CraterShare(ctx, dist, rFoot), ejecta, p, ImpactEffects.WindForOverpressure(p),
+            hg + ha, fx.FireballVisibleFraction(rt), mag, ImpactEffects.MercalliOf(mag), ImpactEffects.SeismicArrivalS(dist),
+            downrange, airDist, pa, ha);
     }
 
     /// <summary>Share of a footprint disc inside the crater's destroying zone (same sampling as the damage).</summary>

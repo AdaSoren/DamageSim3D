@@ -47,8 +47,24 @@ public sealed class PlanetConfig
     public double ImpactorRadiusM = 500;
     /// <summary>17.01 km/s gives ½mv² = 2.17e20 J for 1.5e12 kg.</summary>
     public double ImpactSpeed = 17_010;
-    /// <summary>Angle from the horizontal (90 = vertical). The trajectory tilts in the x–z plane.</summary>
+    /// <summary>
+    /// Angle from the horizontal (90 = vertical). Without <see cref="ImpactComesFromDeg"/> the trajectory tilts in the x–z
+    /// plane, travelling towards +x (east), i.e. the impactor comes from the west.
+    /// </summary>
     public double ImpactAngleDeg = 90;
+    /// <summary>
+    /// Heading: compass direction the impactor COMES FROM (degrees clockwise from north; 0 = from the north, 270 = from the
+    /// west), as <see cref="ImpactorSpec.ComesFromDeg"/>. It turns the simulated trajectory about the vertical (+x east, +y
+    /// north at the impact point) and orients the colony damage pattern. Null (default): the original east-travelling
+    /// trajectory, and a circular colony pattern, exactly as before.
+    /// </summary>
+    public double? ImpactComesFromDeg;
+    /// <summary>
+    /// Optional air burst (<see cref="ImpactorSpec.AirBurst"/>). The simulation then places only the remnant that reaches the
+    /// ground (same speed, mass reduced by the air-burst share, radius by its cube root; nothing when all of it bursts in the
+    /// air), and the colony assessment adds the air burst's blast and heat. Null (default): as before.
+    /// </summary>
+    public AirBurstSpec? AirBurst;
     /// <summary>Leave the impactor out (rest-state tests).</summary>
     public bool NoImpactor;
 
@@ -127,7 +143,7 @@ public sealed class PlanetConfig
     /// is evaluated and the run is exactly as without colonies. <see cref="Clone"/> shares this list.
     /// </summary>
     public List<ColonySite> Colonies = [];
-    /// <summary>Latitude and longitude (degrees) of the impact point, for placing colonies. The oblique trajectory heads east.</summary>
+    /// <summary>Latitude and longitude (degrees) of the impact point, for placing colonies. The oblique trajectory heads east unless <see cref="ImpactComesFromDeg"/> is set.</summary>
     public double ImpactLatitudeDeg, ImpactLongitudeDeg;
 
     public int EffectiveThreads => Math.Clamp(Threads, 1, ThreadCap);

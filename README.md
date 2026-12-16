@@ -17,7 +17,8 @@ energy ledgers. The whole impact resolves in about 10 s (500 m blocks) to 50 s (
 Optional **colonies** (a Pulsar-independent mirror of Pulsar4X colonies) are assessed after the run: per colony, the share
 of structures destroyed by kind, casualties and the main cause, from the simulated crater and ejecta plus the Collins et al.
 (2005) airblast, thermal and seismic formulas. It costs about 15 µs per colony.
-See [docs/planet-impact.md](docs/planet-impact.md#colonies).
+See [docs/planet-impact.md](docs/planet-impact.md#colonies). An impactor can also be given a heading (the direction it comes
+from) and an air burst: see [docs/impactor-heading-airburst.md](docs/impactor-heading-airburst.md).
 
 ## Solution layout
 

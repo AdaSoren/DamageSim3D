@@ -333,6 +333,11 @@ foreach (var r in sim.ColonyReports) Console.WriteLine($"{r.Name}: {r.CasualtyFr
 - `ColonyDamageModel.Evaluate(ColonyImpactContext.ClosedForm(impactor), list)` assesses colonies without a simulation, using
   Collins crater scaling and the Collins ejecta law.
 - `new ImpactEffects(impactor).Radii()` gives the airblast, thermal, seismic and ejecta radii of an impactor on their own.
+- **Heading and air burst** (optional, null by default = results unchanged): `ImpactorSpec.ComesFromDeg` is the compass
+  direction the impactor comes FROM, clockwise from north (a body from the NW is 315), and orients the pattern downrange;
+  `ImpactorSpec.AirBurst` (`AirBurstSpec.WithFraction(heightM, share)` or `WithEnergy(heightM, joules)`) releases part or
+  all of the energy in the air (Collins eqs. 54–58 blast, a point-source fireball), the rest makes a smaller crater. Planet
+  runs: `PlanetConfig.ImpactComesFromDeg`, `PlanetConfig.AirBurst`. See [Impactor heading and air bursts](impactor-heading-airburst.md).
 - Viewer: `--planet --colonies sample|file.json`. JSON format (either full colonies or a preset placed by distance and bearing):
 
 ```json
@@ -378,7 +383,8 @@ bonuses and the body's own gravity and air (the formulas use the Earth's).
 
 ### How the damage is worked out
 
-Everything uses the run's own impactor (`ImpactorMassKg`, `ImpactorRadiusM`, `ImpactSpeed`, `ImpactAngleDeg`; the density is
+Everything uses the run's own impactor (`ImpactorMassKg`, `ImpactorRadiusM`, `ImpactSpeed`, `ImpactAngleDeg`, and the optional
+`ImpactComesFromDeg` and `AirBurst` described in [Impactor heading and air bursts](impactor-heading-airburst.md); the density is
 mass over volume, 2,865 kg/m³ for the reference asteroid). Entry losses in the air are ignored (Collins' drag formula gives
 under 1 % speed loss for a 1 km stony body). Distances are along the surface (great circle) from the impact point. All
 constants are in `ImpactEffectConstants`.
@@ -532,12 +538,15 @@ levels, the rim zone and the colony sampling.
 - **Fire storms, spreading and secondary fires** (ignited structures lose a fixed 80 %).
 - **Warning, evacuation and sheltering** beyond what the burial depths and the outdoor share say.
 - **Knock-on effects:** infrastructure, power, water, food, logistics, medical care, later deaths from injuries.
-- **The atmosphere beyond the Collins fits:** no entry breakup or airburst, no weather, no blast focusing by terrain.
+- **The atmosphere beyond the Collins fits:** entry breakup and air bursts only when the caller gives an `AirBurstSpec`
+  (an optional helper, `AtmosphericEntry.Collins`, estimates the burst height); no weather, no blast focusing by terrain.
 - **Long-term effects:** climate, dust, ozone, impact winter.
 - **Real construction detail:** four hardness classes stand for every building; Pulsar4X zone materials and shapes are not
   used. Ejecta blocks are not tracked one by one near the colony; the thickness law stands for them.
-- **Oblique impacts:** the effects are taken as circular around the impact point; the simulated crater is measured there
-  (the downrange offset of an oblique impact is not tracked).
+- **Oblique impacts:** without a heading the effects are circular around the impact point. With
+  `ImpactorSpec.ComesFromDeg` the ejecta, airblast and heat reach further downrange and less far up-range (an
+  area-preserving stretch, this project's choice; see [Impactor heading and air bursts](impactor-heading-airburst.md)). The
+  crater stays circular, and the simulated crater is measured around the impact point (the downrange offset is not tracked).
 
 ## Comparison with the Pulsar4X version
 

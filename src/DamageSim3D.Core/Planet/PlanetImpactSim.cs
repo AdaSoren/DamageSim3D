@@ -111,7 +111,7 @@ public sealed partial class PlanetImpactSim
         for (int n = 0; n < _count; n++)
             for (int m = 0; m < M; m++) InitialMass[m] += _mass[n * M + m];
 
-        if (!Config.NoImpactor) PlaceImpactor();
+        if (!Config.NoImpactor && (Config.AirBurst is null || ImpactorSpec.FromConfig(Config).GroundRemnant() is not null)) PlaceImpactor();
         else PreRefine(ImpX, ImpY, ImpZ, 1_500);
         InitialEnergy = SumEnergyUnits() + PotentialLedger;
     }
@@ -375,19 +375,30 @@ public sealed partial class PlanetImpactSim
         var c = Config;
         double ang = c.ImpactAngleDeg * Math.PI / 180.0;
         // Velocity: down (−z) tilted toward +x for oblique impacts.
-        double vx = c.ImpactSpeed * Math.Cos(ang), vz = -c.ImpactSpeed * Math.Sin(ang);
-        double ux = vx / c.ImpactSpeed, uz = vz / c.ImpactSpeed;
+        double vx = c.ImpactSpeed * Math.Cos(ang), vz = -c.ImpactSpeed * Math.Sin(ang), vy = 0;
+        if (c.ImpactComesFromDeg is { } from)
+        {
+            // Heading: travel towards from + 180 (compass, +x east, +y north); exact at multiples of 90°.
+            var (east, north) = Compass.Unit(from + 180);
+            double horiz = vx;
+            vx = horiz * east; vy = horiz * north;
+        }
+        double ux = vx / c.ImpactSpeed, uz = vz / c.ImpactSpeed, uy = vy / c.ImpactSpeed;
+        // With an air burst only the remnant that reaches the ground is placed (same speed).
+        double impactorMassKg = c.ImpactorMassKg, impactorRadiusM = c.ImpactorRadiusM;
+        if (c.AirBurst is not null && ImpactorSpec.FromConfig(c).GroundRemnant() is { } remnant)
+            (impactorMassKg, impactorRadiusM) = (remnant.MassKg, remnant.RadiusM);
         // Sphere centre one radius back along the trajectory from the contact point (plus 1 m).
         // Start in blocks with no resting mass: lift the sphere to the next finest-level block boundary above sea level.
         double hf = _h[c.MaxLevel];
         double top = -Half + Math.Ceiling((ImpZ + Half) / hf) * hf;
-        double back = c.ImpactorRadiusM + (top - ImpZ) + 1.0;
-        double sx = ImpX - ux * back, sy = ImpY, sz = ImpZ - uz * back;
-        PreRefine(sx, sy, sz, c.ImpactorRadiusM + 2.5 * _h[c.MaxLevel]);
+        double back = impactorRadiusM + (top - ImpZ) + 1.0;
+        double sx = ImpX - ux * back, sy = uy != 0 ? ImpY - uy * back : ImpY, sz = ImpZ - uz * back;
+        PreRefine(sx, sy, sz, impactorRadiusM + 2.5 * _h[c.MaxLevel]);
 
         // Volume weights by sub-sampling each leaf that touches the sphere.
         var cells = new List<(int Node, double W)>();
-        double rad = c.ImpactorRadiusM;
+        double rad = impactorRadiusM;
         for (int n = 0; n < _count; n++)
         {
             if (!IsLeaf(n) || _level[n] < c.MaxLevel - 1) continue;
@@ -406,7 +417,7 @@ public sealed partial class PlanetImpactSim
                     }
             if (hits > 0) cells.Add((n, hits));
         }
-        long total = (long)Math.Round(c.ImpactorMassKg / PlanetUnits.KgPerMassUnit);
+        long total = (long)Math.Round(impactorMassKg / PlanetUnits.KgPerMassUnit);
         var shares = LargestRemainder(total, cells.Select(x => x.W).ToArray());
         const int imp = (int)PlanetMaterial.Impactor;
         double ke = 0;
@@ -420,6 +431,7 @@ public sealed partial class PlanetImpactSim
             InitialMass[imp] += mu;
             double kg = mu * PlanetUnits.KgPerMassUnit;
             _px[n] += kg * vx; _pz[n] += kg * vz;
+            if (vy != 0) _py[n] += kg * vy;
             double k = 0.5 * kg * c.ImpactSpeed * c.ImpactSpeed;
             ke += k;
             // Block energy = its kinetic energy plus the elastic change of adding the impactor to its contents.
@@ -430,6 +442,14 @@ public sealed partial class PlanetImpactSim
         }
         ImpactEnergyJ = ke;
         PotentialLedger = pe;
+    }
+
+    /// <summary>Sum of the block momenta (kg m/s) in the simulation frame (tests: right after construction this is the impactor's).</summary>
+    internal (double Px, double Py, double Pz) TotalMomentumForTests()
+    {
+        double px = 0, py = 0, pz = 0;
+        for (int n = 0; n < _count; n++) { px += _px[n]; py += _py[n]; pz += _pz[n]; }
+        return (px, py, pz);
     }
 
     /// <summary>Splits every leaf within <paramref name="radius"/> of a point down to the finest level (2:1 balanced).</summary>

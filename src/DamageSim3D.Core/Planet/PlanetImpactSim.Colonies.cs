@@ -61,9 +61,9 @@ public sealed partial class PlanetImpactSim
         if (fit.TransientRadiusM <= 0)
             return ColonyImpactContext.ClosedForm(imp, Config.ImpactLatitudeDeg, Config.ImpactLongitudeDeg, Planet.R, g);
         var fx = new ImpactEffects(imp, Planet.R, g, 2 * fit.TransientRadiusM, fit.UsesSimulation ? fit.SimAmplitudeM4 : double.NaN);
-        string src = fit.UsesSimulation
+        string src = (fit.UsesSimulation
             ? "simulation crater; ejecta law fitted to the simulation's solid ejecta"
-            : "simulation crater; Collins ejecta law (no solid ejecta landed beyond the crater)";
+            : "simulation crater; Collins ejecta law (no solid ejecta landed beyond the crater)") + ColonyImpactContext.Describe(fx);
         return new ColonyImpactContext(fx, fit.CraterRadiusM, Config.ImpactLatitudeDeg, Config.ImpactLongitudeDeg, src);
     }
 

@@ -72,6 +72,16 @@ public static class ImpactEffectConstants
     // ---------------------------------------------------------------- airblast (Collins, surface burst)
     /// <summary>p = (p_x r_x / 4 r1)(1 + 3 (r_x/r1)^1.3), r1 = r / E_kt^(1/3): the 1 kt surface-burst fit.</summary>
     public const double BlastPx = 75_000, BlastRx = 290, BlastExponent = 1.3;
+    /// <summary>
+    /// Air burst, regular reflection region (Collins eqs. 55–56): p = p0 exp(−β r1) with p0 = 3.14e11 z_b1^−2.6 and
+    /// β = 34.87 z_b1^−1.73 (r1, z_b1 = distance from ground zero and burst height scaled to 1 kt, m).
+    /// </summary>
+    public const double AirBurstP0Coefficient = 3.14e11, AirBurstP0Exponent = -2.6, AirBurstBetaCoefficient = 34.87, AirBurstBetaExponent = -1.73;
+    /// <summary>
+    /// Inner edge of the Mach region r_m1 = 550 z_b1 / (1.2 (550 − z_b1)) (eq. 58; no Mach region from z_b1 = 550 m on). In
+    /// the Mach region eq. 54 holds with r_x = 289 + 0.65 z_b1 (Collins, text before eq. 55).
+    /// </summary>
+    public const double MachLimitScaledHeightM = 550, MachDivisor = 1.2, MachRx0 = 289, MachRxPerHeight = 0.65;
     /// <summary>Glass windows shatter (Pa; Collins Table 4).</summary>
     public const double WindowsShatterPa = 6_900;
 
@@ -168,17 +178,57 @@ public static class ImpactEffectConstants
 
 /// <summary>
 /// The impactor as the closed-form effects see it. <see cref="AngleDeg"/> is measured from the horizontal (90 = vertical),
-/// as in <see cref="PlanetConfig.ImpactAngleDeg"/>.
+/// as in <see cref="PlanetConfig.ImpactAngleDeg"/>. Two optional inputs (both null by default, which keeps every result
+/// exactly as before): <see cref="ComesFromDeg"/>, the compass direction the impactor comes FROM, and
+/// <see cref="AirBurst"/>, energy released in the air before the ground is reached. See docs/impactor-heading-airburst.md.
 /// </summary>
 public sealed record ImpactorSpec(double MassKg, double RadiusM, double SpeedMs, double AngleDeg)
 {
+    private readonly double? _comesFrom;
+
+    /// <summary>
+    /// Heading as the compass direction the impactor COMES FROM (where it is seen arriving from), in degrees clockwise from
+    /// north: 0 = from the north, 90 = from the east, 180 = from the south, 270 = from the west. The impactor travels
+    /// towards <see cref="DownrangeBearingDeg"/> = <see cref="ComesFromDeg"/> + 180. Example: a body arriving from the north-west
+    /// has 315 and travels towards the south-east (135). Null (default): no heading; the damage pattern stays circular.
+    /// Any finite value is accepted and taken modulo 360.
+    /// </summary>
+    public double? ComesFromDeg
+    {
+        get => _comesFrom;
+        init => _comesFrom = value is not { } v || double.IsFinite(v) ? value
+            : throw new ArgumentOutOfRangeException(nameof(ComesFromDeg), value, "heading must be a finite number of degrees");
+    }
+
+    /// <summary>Optional release of energy in the air (null = everything reaches the ground, as before).</summary>
+    public AirBurstSpec? AirBurst { get; init; }
+
+    /// <summary>Compass direction (degrees clockwise from north) the impactor travels towards; NaN without a heading.</summary>
+    public double DownrangeBearingDeg => _comesFrom is { } h ? Compass.Normalize(h + 180) : double.NaN;
+
     public double DiameterM => 2 * RadiusM;
     public double DensityKgM3 => MassKg / (4.0 / 3.0 * Math.PI * RadiusM * RadiusM * RadiusM);
     /// <summary>Kinetic energy ½mv² (J). Entry losses are ignored (for a 1 km stony body Collins give under 1 % speed loss).</summary>
     public double EnergyJ => 0.5 * MassKg * SpeedMs * SpeedMs;
 
-    /// <summary>The impactor of a planet run.</summary>
-    public static ImpactorSpec FromConfig(PlanetConfig c) => new(c.ImpactorMassKg, c.ImpactorRadiusM, c.ImpactSpeed, c.ImpactAngleDeg);
+    /// <summary>
+    /// What reaches the ground after an air burst: the same speed, density, angle and heading, with the mass reduced so its
+    /// kinetic energy is ½mv² − the air-burst energy (radius × the cube root of the mass share). Null when everything is
+    /// released in the air. Without an air burst: this impactor.
+    /// </summary>
+    public ImpactorSpec? GroundRemnant()
+    {
+        if (AirBurst is null) return this;
+        double f = 1 - AirBurst.FractionFor(this);
+        if (!(f > 0)) return null;
+        return this with { MassKg = MassKg * f, RadiusM = RadiusM * Math.Cbrt(f), AirBurst = null };
+    }
+
+    /// <summary>The impactor of a planet run (with its heading and air burst, if set).</summary>
+    public static ImpactorSpec FromConfig(PlanetConfig c)
+        => c.ImpactComesFromDeg is null && c.AirBurst is null
+            ? new(c.ImpactorMassKg, c.ImpactorRadiusM, c.ImpactSpeed, c.ImpactAngleDeg)
+            : new(c.ImpactorMassKg, c.ImpactorRadiusM, c.ImpactSpeed, c.ImpactAngleDeg) { ComesFromDeg = c.ImpactComesFromDeg, AirBurst = c.AirBurst };
 
     /// <summary>The reference asteroid of this repository: 1.5e12 kg, 500 m radius, 17.01 km/s, at <paramref name="angleDeg"/>.</summary>
     public static ImpactorSpec Reference(double angleDeg = 45) => new(1.5e12, 500, 17_010, angleDeg);
@@ -210,8 +260,18 @@ public sealed record ImpactEffectRadii(
 public sealed class ImpactEffects
 {
     public readonly ImpactorSpec Impactor;
+    /// <summary>The tunable oblique-impact and air-burst choices in use.</summary>
+    public readonly ImpactEffectOptions Options;
     public readonly double PlanetRadiusM, Gravity;
+    /// <summary>
+    /// Energy (J) delivered at the ground: ½mv² of the impactor, less any air burst. This drives the crater, ejecta, seismic
+    /// shaking and the surface-burst airblast and fireball. Without an air burst it is the whole kinetic energy.
+    /// </summary>
     public readonly double EnergyJ, EnergyMt, EnergyKt;
+    /// <summary>Kinetic energy ½mv² of the whole impactor (J), air burst included.</summary>
+    public readonly double TotalEnergyJ;
+    /// <summary>What reaches the ground (<see cref="ImpactorSpec.GroundRemnant"/>); null when everything bursts in the air.</summary>
+    public readonly ImpactorSpec? GroundImpactor;
     /// <summary>Fireball radius (m): 0.002 E^(1/3).</summary>
     public readonly double FireballRadiusM;
     /// <summary>Time of the thermal radiation maximum (s): R_f / v.</summary>
@@ -222,27 +282,102 @@ public sealed class ImpactEffects
     public readonly double TransientCraterDiameterM;
     /// <summary>Ejecta thickness amplitude A in t = A / r³ (m⁴).</summary>
     public readonly double EjectaAmplitudeM4;
-    private readonly double _cubeRootKt, _thermalScale;
+
+    // ---- heading (ImpactorSpec.ComesFromDeg)
+    /// <summary>True when the impactor has a heading: the ejecta, airblast and heat then reach further downrange.</summary>
+    public readonly bool IsOriented;
+    /// <summary>Compass direction (degrees from north, clockwise) the impactor travels towards; NaN without a heading.</summary>
+    public readonly double DownrangeBearingDeg;
+    /// <summary>Asymmetry a = k cos θ of each mechanism (0 without a heading); see <see cref="ImpactEffectOptions.EjectaDownrangeStretch"/>.</summary>
+    public readonly double EjectaAsymmetry, AirblastAsymmetry, ThermalAsymmetry, SeismicAsymmetry;
+
+    // ---- air burst (ImpactorSpec.AirBurst)
+    /// <summary>True when part or all of the energy is released in the air.</summary>
+    public readonly bool HasAirBurst;
+    /// <summary>Energy released in the air (J) and its height (m); 0 and NaN without an air burst.</summary>
+    public readonly double AirBurstEnergyJ, AirBurstHeightM;
+    /// <summary>Air-burst fireball radius (m): <see cref="ImpactEffectOptions.AirBurstFireballCoefficient"/> E_air^(1/3).</summary>
+    public readonly double AirBurstFireballRadiusM;
+    /// <summary>
+    /// Distance (m) from the impact point to ground zero (the point under the burst), towards <see cref="ImpactorSpec.ComesFromDeg"/>:
+    /// h / tan θ for a body with a heading (the burst happens up-range on the straight trajectory), else 0.
+    /// </summary>
+    public readonly double AirBurstGroundZeroOffsetM;
+    /// <summary>The energy whose E^(1/6) scales the thermal thresholds: the ground energy, or the air-burst energy when nothing reaches the ground.</summary>
+    public readonly double ThermalScaleEnergyJ;
+
+    private readonly double _cubeRootKt, _thermalScale, _airCubeRootKt, _airThermalToEquivalent;
 
     /// <param name="transientCraterDiameterM">Use this transient crater (e.g. from the simulation); NaN = Collins scaling on a rock target.</param>
     /// <param name="ejectaAmplitudeM4">Use this ejecta amplitude A (m⁴, t = A / r³); NaN = Collins: D_tc⁴ / 112.</param>
+    /// <param name="options">Oblique-impact and air-burst choices; null = <see cref="ImpactEffectOptions.Default"/>.</param>
     public ImpactEffects(ImpactorSpec impactor, double planetRadiusM = 6_371_000, double gravity = 9.81,
-        double transientCraterDiameterM = double.NaN, double ejectaAmplitudeM4 = double.NaN)
+        double transientCraterDiameterM = double.NaN, double ejectaAmplitudeM4 = double.NaN, ImpactEffectOptions? options = null)
     {
         Impactor = impactor;
+        Options = options ?? ImpactEffectOptions.Default;
         PlanetRadiusM = planetRadiusM;
         Gravity = gravity;
-        EnergyJ = impactor.EnergyJ;
+        TotalEnergyJ = impactor.EnergyJ;
+        HasAirBurst = impactor.AirBurst is not null;
+        GroundImpactor = HasAirBurst ? impactor.GroundRemnant() : impactor;
+        EnergyJ = HasAirBurst ? GroundImpactor?.EnergyJ ?? 0 : impactor.EnergyJ;
         EnergyMt = EnergyJ / ImpactEffectConstants.JoulesPerMt;
         EnergyKt = EnergyJ / ImpactEffectConstants.JoulesPerKt;
         _cubeRootKt = Math.Cbrt(EnergyKt);
-        _thermalScale = Math.Pow(EnergyMt, ImpactEffectConstants.ThermalThresholdExponent);
+        AirBurstEnergyJ = HasAirBurst ? impactor.AirBurst!.EnergyFor(impactor) : 0;
+        AirBurstHeightM = HasAirBurst ? impactor.AirBurst!.HeightM : double.NaN;
+        ThermalScaleEnergyJ = EnergyJ > 0 || !HasAirBurst ? EnergyJ : AirBurstEnergyJ;
+        _thermalScale = Math.Pow(ThermalScaleEnergyJ / ImpactEffectConstants.JoulesPerMt, ImpactEffectConstants.ThermalThresholdExponent);
         FireballRadiusM = ImpactEffectConstants.FireballCoefficient * Math.Cbrt(EnergyJ);
         MaxRadiationTimeS = impactor.SpeedMs > 0 ? FireballRadiusM / impactor.SpeedMs : 0;
         SeismicMagnitude = EnergyJ > 0 ? ImpactEffectConstants.SeismicSlope * Math.Log10(EnergyJ) - ImpactEffectConstants.SeismicOffset : double.NegativeInfinity;
-        TransientCraterDiameterM = double.IsNaN(transientCraterDiameterM) ? CollinsTransientCraterDiameterM(impactor, gravity) : transientCraterDiameterM;
+        TransientCraterDiameterM = !double.IsNaN(transientCraterDiameterM) ? transientCraterDiameterM
+            : GroundImpactor is null ? 0 : CollinsTransientCraterDiameterM(GroundImpactor, gravity);
         double d = TransientCraterDiameterM;
         EjectaAmplitudeM4 = double.IsNaN(ejectaAmplitudeM4) ? d * d * d * d / ImpactEffectConstants.EjectaDivisor : ejectaAmplitudeM4;
+
+        IsOriented = impactor.ComesFromDeg is not null;
+        DownrangeBearingDeg = impactor.DownrangeBearingDeg;
+        if (IsOriented)
+        {
+            var o = Options;
+            EjectaAsymmetry = o.Asymmetry(o.EjectaDownrangeStretch, impactor.AngleDeg);
+            AirblastAsymmetry = o.Asymmetry(o.AirblastDownrangeStretch, impactor.AngleDeg);
+            ThermalAsymmetry = o.Asymmetry(o.ThermalDownrangeStretch, impactor.AngleDeg);
+            SeismicAsymmetry = o.Asymmetry(o.SeismicDownrangeStretch, impactor.AngleDeg);
+        }
+        if (HasAirBurst)
+        {
+            _airCubeRootKt = Math.Cbrt(AirBurstEnergyJ / ImpactEffectConstants.JoulesPerKt);
+            AirBurstFireballRadiusM = Options.AirBurstFireballCoefficient * Math.Cbrt(AirBurstEnergyJ);
+            // The air burst's heat expressed against thresholds scaled at ThermalScaleEnergyJ: × (E_scale / E_air)^(1/6).
+            _airThermalToEquivalent = AirBurstEnergyJ > 0
+                ? Math.Pow(ThermalScaleEnergyJ / AirBurstEnergyJ, ImpactEffectConstants.ThermalThresholdExponent) : 0;
+            if (IsOriented && Options.AirBurstUprangeOfImpactPoint)
+            {
+                double tanT = Math.Tan(Math.Clamp(impactor.AngleDeg, 1, 90) * Math.PI / 180);
+                AirBurstGroundZeroOffsetM = impactor.AngleDeg >= 90 ? 0 : Math.Min(AirBurstHeightM / tanT, 0.5 * Math.PI * planetRadiusM);
+            }
+        }
+    }
+
+    /// <summary>
+    /// How far a mechanism's pattern reaches in a direction, relative to the circular pattern: (1 + a cos φ) / √(1 + a²/2),
+    /// φ = the angle between <paramref name="bearingFromImpactDeg"/> and downrange. Exactly 1 without a heading.
+    /// </summary>
+    public double ReachFactor(DamageMechanism m, double bearingFromImpactDeg)
+    {
+        if (!IsOriented) return 1;
+        double a = m switch
+        {
+            DamageMechanism.Ejecta => EjectaAsymmetry,
+            DamageMechanism.Airblast => AirblastAsymmetry,
+            DamageMechanism.Thermal => ThermalAsymmetry,
+            DamageMechanism.Seismic => SeismicAsymmetry,
+            _ => 0,
+        };
+        return a == 0 ? 1 : ImpactEffectOptions.Reach(a, bearingFromImpactDeg - DownrangeBearingDeg);
     }
 
     // ---------------------------------------------------------------- crater (Collins scaling, rock target, no water layer)
@@ -272,7 +407,16 @@ public sealed class ImpactEffects
 
     // ---------------------------------------------------------------- airblast
     /// <summary>Peak overpressure (Pa) of the surface-burst airblast at distance r (m).</summary>
+    /// <summary>
+    /// Peak overpressure (Pa) at distance r (m). Without an air burst: the surface burst (<see cref="SurfaceBurstOverpressurePa"/>).
+    /// With one: the larger of the surface burst of the ground energy and the air burst, ground zero taken at r too (the
+    /// colony model uses each source's own distance).
+    /// </summary>
     public double OverpressurePa(double r)
+        => HasAirBurst ? Math.Max(SurfaceBurstOverpressurePa(r), AirBurstOverpressurePa(r)) : SurfaceBurstOverpressurePa(r);
+
+    /// <summary>Peak overpressure (Pa) of the surface burst of the ground energy at distance r (m) from the impact point (Collins eq. 54).</summary>
+    public double SurfaceBurstOverpressurePa(double r)
     {
         if (EnergyKt <= 0) return 0;
         double r1 = Math.Max(r, 1) / _cubeRootKt;
@@ -280,10 +424,33 @@ public sealed class ImpactEffects
         return px * rx / (4 * r1) * (1 + 3 * Math.Pow(rx / r1, ImpactEffectConstants.BlastExponent));
     }
 
-    /// <summary>Peak wind speed (m/s) behind the blast front: (5p / 7P0) c0 / (1 + 6p / 7P0)^½.</summary>
-    public double PeakWindMs(double r)
+    /// <summary>
+    /// Peak overpressure (Pa) of the air burst at distance r (m) from ground zero (Collins eqs. 54–58): the exponential fit
+    /// inside the regular reflection region, eq. 54 with r_x = 289 + 0.65 z_b1 in the Mach region. 0 without an air burst.
+    /// </summary>
+    public double AirBurstOverpressurePa(double r)
     {
-        double p = OverpressurePa(r), p0 = ImpactEffectConstants.AmbientPressurePa;
+        if (!(AirBurstEnergyJ > 0)) return 0;
+        double r1 = Math.Max(r, 1) / _airCubeRootKt, z1 = AirBurstHeightM / _airCubeRootKt;
+        const double lim = ImpactEffectConstants.MachLimitScaledHeightM;
+        double rm1 = z1 >= lim ? double.PositiveInfinity : lim * z1 / (ImpactEffectConstants.MachDivisor * (lim - z1));
+        if (r1 >= rm1)
+        {
+            double px = ImpactEffectConstants.BlastPx, rx = ImpactEffectConstants.MachRx0 + ImpactEffectConstants.MachRxPerHeight * z1;
+            return px * rx / (4 * r1) * (1 + 3 * Math.Pow(rx / r1, ImpactEffectConstants.BlastExponent));
+        }
+        double p0 = ImpactEffectConstants.AirBurstP0Coefficient * Math.Pow(z1, ImpactEffectConstants.AirBurstP0Exponent);
+        double beta = ImpactEffectConstants.AirBurstBetaCoefficient * Math.Pow(z1, ImpactEffectConstants.AirBurstBetaExponent);
+        return p0 * Math.Exp(-beta * r1);
+    }
+
+    /// <summary>Peak wind speed (m/s) behind the blast front: (5p / 7P0) c0 / (1 + 6p / 7P0)^½.</summary>
+    public double PeakWindMs(double r) => WindForOverpressure(OverpressurePa(r));
+
+    /// <summary>Peak wind speed (m/s) behind a blast front of overpressure p (Pa), Collins eq. 59.</summary>
+    public static double WindForOverpressure(double p)
+    {
+        double p0 = ImpactEffectConstants.AmbientPressurePa;
         return 5 * p / (7 * p0) * ImpactEffectConstants.SoundSpeedAir / Math.Sqrt(1 + 6 * p / (7 * p0));
     }
 
@@ -303,9 +470,39 @@ public sealed class ImpactEffects
     /// <summary>Distance (m) beyond which the whole fireball is below the horizon.</summary>
     public double FireballHorizonM => PlanetRadiusM * Math.Acos(Math.Max(-1, 1 - FireballRadiusM / PlanetRadiusM));
 
-    /// <summary>Thermal exposure (J/m²) at distance r: f η E / (2π r²). Inside the fireball the value at its edge is used.</summary>
+    /// <summary>
+    /// Thermal exposure (J/m²) at distance r as the damage thresholds see it. Without an air burst: the surface fireball,
+    /// f η E / (2π r²) (<see cref="SurfaceThermalExposure"/>). With one: plus the air burst's heat (ground zero taken at r),
+    /// scaled by (E_scale / E_air)^(1/6) so that it can be compared with thresholds scaled at <see cref="ThermalScaleEnergyJ"/>
+    /// (Collins eq. 39 scaling applied to each source separately).
+    /// </summary>
     public double ThermalExposure(double r)
+        => HasAirBurst ? SurfaceThermalExposure(r) + _airThermalToEquivalent * AirBurstThermalExposure(r) : SurfaceThermalExposure(r);
+
+    /// <summary>The air burst's heat as the thresholds see it (× (E_scale / E_air)^(1/6)), at distance r from ground zero.</summary>
+    public double AirBurstThermalEquivalent(double r) => HasAirBurst ? _airThermalToEquivalent * AirBurstThermalExposure(r) : 0;
+
+    /// <summary>
+    /// Heat (J/m²) from the air burst at distance r (m) from ground zero: f η_air E_air / (4π D²), D = √(r² + h²) (at least the
+    /// fireball radius), the point-source law for an explosion in the air ("verify": Glasstone &amp; Dolan, not in Collins
+    /// et al., who give no thermal model for air bursts). f is the share of the fireball's disc above the horizon, with the
+    /// centre at the burst height: x = (h_drop − h) / R_f, f = (δ − x sin δ) / π, δ = arccos x (1 when fully above).
+    /// </summary>
+    public double AirBurstThermalExposure(double r)
     {
+        if (!(AirBurstEnergyJ > 0)) return 0;
+        double drop = (1 - Math.Cos(r / PlanetRadiusM)) * PlanetRadiusM;
+        double rf = AirBurstFireballRadiusM, x = (drop - AirBurstHeightM) / rf;
+        if (x >= 1) return 0;
+        double f = x <= -1 ? 1 : Math.Clamp((Math.Acos(x) - x * Math.Sqrt(1 - x * x)) / Math.PI, 0, 1);
+        double d2 = Math.Max(r * r + AirBurstHeightM * AirBurstHeightM, rf * rf);
+        return f * Options.AirBurstLuminousEfficiency * AirBurstEnergyJ / (4 * Math.PI * d2);
+    }
+
+    /// <summary>Thermal exposure (J/m²) of the surface fireball at distance r: f η E / (2π r²). Inside the fireball the value at its edge is used.</summary>
+    public double SurfaceThermalExposure(double r)
+    {
+        if (!(EnergyJ > 0)) return 0;
         double rr = Math.Max(r, FireballRadiusM);
         return FireballVisibleFraction(r) * ImpactEffectConstants.LuminousEfficiency * EnergyJ / (2 * Math.PI * rr * rr);
     }
