@@ -342,6 +342,9 @@ foreach (var r in sim.ColonyReports) Console.WriteLine($"{r.Name}: {r.CasualtyFr
   `ImpactorSpec.Rod(mass, length, diameter, speed, angle)`) makes a nose-first rod dig in (Tate / hydrodynamic penetration)
   and release its energy deeper: bigger crater, stronger shaking, less blast. See
   [Elongated impactors](impactor-heading-airburst.md#elongated-impactors-rods).
+- **Validity floor:** `ImpactEffects.Validity` / `ColonyImpactContext.Validity` / `ColonyDamageReport.ModelValid` are false
+  for impactors below 1 km/s, 5 km/s (fireball) or 1 t TNT (all options). The numbers are still worked out; branch on the
+  flag and use a simpler model below it. See [Validity floor](impactor-heading-airburst.md#validity-floor-slow-and-light-impactors).
 - Viewer: `--planet --colonies sample|file.json`. JSON format (either full colonies or a preset placed by distance and bearing):
 
 ```json

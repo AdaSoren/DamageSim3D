@@ -154,6 +154,38 @@ public sealed record PenetrationResult(
     double AirCoupledFactor);
 
 /// <summary>
+/// Whether the closed-form effects are valid for this impactor (<see cref="ImpactEffects.Validity"/>). The numbers are worked
+/// out anyway and never change with this; a caller (the Pulsar wrapper) should branch on <see cref="IsValid"/> and use a
+/// simpler model (the warhead's explosive, a dent, nothing) for slow or light impactors. See
+/// docs/impactor-heading-airburst.md, "Validity floor".
+/// </summary>
+public sealed record ImpactValidity(
+    // Speed at the ground ≥ ImpactEffectOptions.MinCraterScalingSpeedMs.
+    bool CraterScalingValid,
+    // Speed ≥ ImpactEffectOptions.MinFireballSpeedMs.
+    bool FireballValid,
+    // Ground energy ≥ ImpactEffectOptions.MinValidEnergyJ.
+    bool EnergyValid,
+    // Why not, in words ("" when valid).
+    string Reason)
+{
+    /// <summary>True when every check passes (the crater, ejecta, blast, heat and shaking are within the fitted ranges).</summary>
+    public bool IsValid => CraterScalingValid && FireballValid && EnergyValid;
+
+    /// <summary>The checks for a ground impact of <paramref name="speedMs"/> and <paramref name="energyJ"/>.</summary>
+    public static ImpactValidity Of(double speedMs, double energyJ, ImpactEffectOptions o)
+    {
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        bool crater = speedMs >= o.MinCraterScalingSpeedMs, fire = speedMs >= o.MinFireballSpeedMs, energy = energyJ >= o.MinValidEnergyJ;
+        var why = new List<string>();
+        if (!crater) why.Add(string.Create(ci, $"speed {speedMs:G4} m/s is below the crater-scaling floor {o.MinCraterScalingSpeedMs:G4} m/s"));
+        if (!fire) why.Add(string.Create(ci, $"speed {speedMs:G4} m/s is below the fireball floor {o.MinFireballSpeedMs:G4} m/s"));
+        if (!energy) why.Add(string.Create(ci, $"energy {energyJ:G4} J is below the floor {o.MinValidEnergyJ:G4} J"));
+        return new ImpactValidity(crater, fire, energy, string.Join("; ", why));
+    }
+}
+
+/// <summary>
 /// The tunable parts of the oblique-impact pattern and of the air burst that are this project's own choices (not from
 /// Collins et al. 2005). Everything here can be changed by the caller: pass an instance to <see cref="ImpactEffects"/> or
 /// <see cref="ColonyImpactContext.ClosedForm"/>. <see cref="Default"/> holds the values documented in
@@ -245,6 +277,26 @@ public sealed record ImpactEffectOptions
     /// linearly with the scaled depth up to the camouflet depth.
     /// </summary>
     public double ContainedSeismicGain { get; init; } = 10;
+    // ---------------------------------------------------------------- validity floor (ImpactEffects.Validity; never changes a number)
+    /// <summary>
+    /// Impact speed (m/s) below which the crater scaling is not valid. Default 1,000 ("verify"): the point-source (coupling
+    /// parameter) scaling of Collins et al. and Holsapple is fitted to hypervelocity impacts, from about 1–2 km/s in
+    /// laboratory guns up to planetary speeds. Slower bodies dig in, crumple or bounce; their crater is set by their own
+    /// strength and the target's, not by ½mv².
+    /// </summary>
+    public double MinCraterScalingSpeedMs { get; init; } = 1_000;
+    /// <summary>
+    /// Impact speed (m/s) below which the fireball and its heat are not valid. Default 5,000 ("verify"): below a few km/s
+    /// an impact melts and vaporises little and makes no luminous vapour plume; Collins' η = 3e-3 is for ≥ 10 km/s impacts.
+    /// </summary>
+    public double MinFireballSpeedMs { get; init; } = 5_000;
+    /// <summary>
+    /// Ground energy (J) below which the effects are not valid. Default 4.184e9 J = 1 t TNT ("verify"): below it the crater is
+    /// in the strength regime (a few metres or less, where the gravity scaling over-predicts) and the airblast fit,
+    /// scaled from 1 kt bursts, is stretched by more than 10⁶ in energy.
+    /// </summary>
+    public double MinValidEnergyJ { get; init; } = 4.184e9;
+
     /// <summary>TNT equivalent (J per kg) used for the scaled depth of burst. Default 4.184e6.</summary>
     public double TntJoulesPerKg { get; init; } = 4.184e6;
 

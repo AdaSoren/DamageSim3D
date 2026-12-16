@@ -340,6 +340,12 @@ public sealed class ImpactEffects
     /// <summary>Transient crater depth (m): D_tc / 2√2 (Collins), at least the rod's vertical penetration depth.</summary>
     public readonly double TransientCraterDepthM;
 
+    /// <summary>
+    /// Whether these closed-form effects are valid for the impactor (speed and energy floors in <see cref="ImpactEffectOptions"/>).
+    /// The numbers are the same either way. For an air burst with nothing reaching the ground, the energy is the air burst's.
+    /// </summary>
+    public readonly ImpactValidity Validity;
+
     private readonly double _cubeRootKt, _thermalScale, _airCubeRootKt, _airThermalToEquivalent;
 
     /// <param name="transientCraterDiameterM">Use this transient crater (e.g. from the simulation); NaN = Collins scaling on a rock target.</param>
@@ -373,6 +379,7 @@ public sealed class ImpactEffects
             : GroundImpactor is null ? 0
             : Penetration is { } pc ? CollinsTransientCraterDiameterM(GroundImpactor, gravity) * pc.CraterFactor
             : CollinsTransientCraterDiameterM(GroundImpactor, gravity);
+        Validity = ImpactValidity.Of(impactor.SpeedMs, EnergyJ > 0 || !HasAirBurst ? EnergyJ : AirBurstEnergyJ, Options);
         double d = TransientCraterDiameterM;
         TransientCraterDepthM = Math.Max(d / (2 * Math.Sqrt(2)), Penetration?.PenetrationDepthM ?? 0);
         EjectaAmplitudeM4 = double.IsNaN(ejectaAmplitudeM4) ? d * d * d * d / ImpactEffectConstants.EjectaDivisor : ejectaAmplitudeM4;

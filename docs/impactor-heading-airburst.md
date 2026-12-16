@@ -211,6 +211,32 @@ E = 5.5e11 J = 132 t TNT; colony = the `outpost` preset, 400 m footprint):
 At this size the colony damage is mostly airblast either way; the rod moves damage from the blast to the crater and ejecta
 close in (more people killed near the impact) and leaves slightly less blast further out.
 
+## Validity floor (slow and light impactors)
+
+The closed-form crater and effects are fits for hypervelocity impacts of at least tons of TNT. `ImpactEffects.Validity` (an
+`ImpactValidity`, also `ColonyImpactContext.Validity` and `ColonyDamageReport.ModelValid`) says whether an impactor is inside
+that range. **It never changes a number**: the caller branches on it. Every golden hash is unchanged.
+
+| check | rule (option, default) | why ("verify") |
+|---|---|---|
+| `CraterScalingValid` | speed ≥ `MinCraterScalingSpeedMs`, 1,000 m/s | point-source crater scaling is fitted to hypervelocity impacts (laboratory guns at 1–7 km/s up to planetary speeds); a slower body digs in, crumples or bounces |
+| `FireballValid` | speed ≥ `MinFireballSpeedMs`, 5,000 m/s | below a few km/s nothing vaporises, so there is no luminous plume; η = 3e-3 is for ≥ 10 km/s |
+| `EnergyValid` | ground energy ≥ `MinValidEnergyJ`, 4.184e9 J (1 t TNT) | below it the crater is in the strength regime, and the 1 kt airblast fit is stretched by over 10⁶ |
+| `IsValid` | all three | |
+| `Reason` | the failed checks in words ("" when valid) | |
+
+For an air burst with nothing reaching the ground, the energy checked is the air burst's.
+
+**A ground-attack missile body** (25 kg at 85 m/s, 90 kJ = 22 g TNT; `ImpactValidityTests`): Collins scaling gives a transient
+crater of 1.4–1.8 m and a final one of 1.7–2.2 m (density 1,500–2,865 kg/m³, 30–90°), so the colonies use a crater radius
+of 0.9–1.1 m. The airblast is 49.5 kPa at 1 m and 3.9 kPa at 5 m. An `outpost` colony at 0, 5 or 20 m takes no damage. These
+numbers are the same before and after this change; now `Validity.IsValid` is false, with all three checks failed. The
+closed form does not give the reported 6 m crater; that figure comes from somewhere else (question for the integrator). At this
+speed the body's kinetic energy is small beside its warhead (25 kg of missile against kilograms of explosive). **What the
+wrapper should do below the floor:** skip the closed-form colony assessment. Resolve the warhead as an explosion: a crater
+from the explosive's TNT mass, and the structures' damage from `BallisticSolver3D` or the simple engine. Treat the body as a
+dent of about its own size. The floors are `ImpactEffectOptions` properties, so a caller can move them.
+
 ## Constants
 
 From Collins et al. (2005), in `ImpactEffectConstants` and `AtmosphericEntry`:
@@ -249,6 +275,7 @@ This project's choices, in `ImpactEffectOptions` (a record: pass your own to `ne
 | `OptimumScaledDepth`, `DepthOfBurstMaxCraterFactor`, `CamoufletScaledDepth` | 0.8 m/kg^⅓, 2.0, 2.4 m/kg^⅓ | verify (depth-of-burst curves, from memory) |
 | `ContainedSeismicGain` | 10 | verify |
 | `TntJoulesPerKg` | 4.184e6 | |
+| `MinCraterScalingSpeedMs`, `MinFireballSpeedMs`, `MinValidEnergyJ` | 1,000 m/s, 5,000 m/s, 4.184e9 J | verify |
 
 The point-source heat law φ = f η E / (4π D²) for the air burst is also flagged "verify" (Glasstone & Dolan, from memory).
 
@@ -273,6 +300,9 @@ The point-source heat law φ = f η E / (4π D²) for the air burst is also flag
   `AirBurstOverpressurePa` and `AirBurstThermalJPerM2`. `MechanismDamage` gets `AirBurstShare`, and
   `ColonyDamageReport` gets `AirBurstApplied`.
 - `PlanetConfig`: new fields `double? ImpactComesFromDeg` and `AirBurstSpec? AirBurst`.
+- Validity floor: new `ImpactValidity` (`CraterScalingValid`, `FireballValid`, `EnergyValid`, `IsValid`, `Reason`, `Of`),
+  `ImpactEffects.Validity`, `ColonyImpactContext.Validity`, `ColonyDamageReport.ModelValid` (new trailing parameter, default
+  true), and `ImpactEffectOptions.MinCraterScalingSpeedMs`, `MinFireballSpeedMs` and `MinValidEnergyJ`.
 - Elongated impactors: `ImpactorSpec.Penetrator` (`PenetratorSpec?`, init) and `ImpactorSpec.Rod(massKg, lengthM, diameterM,
   speedMs, angleDeg, yawDeg = 0)`. New types `PenetratorSpec` and `PenetrationResult`. `ImpactEffects`: new fields
   `Penetration`, `AirCoupledEnergyJ`, `TransientCraterDepthM`; new static methods `TatePenetrationM` and `Penetrate`.

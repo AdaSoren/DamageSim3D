@@ -81,7 +81,10 @@ public sealed record ColonyDamageReport(
     IReadOnlyList<StructureDamage> Structures,
     IReadOnlyList<MechanismDamage> Mechanisms,
     // True when the impact had an air burst (ImpactorSpec.AirBurst) whose blast or heat reached this colony.
-    bool AirBurstApplied = false)
+    bool AirBurstApplied = false,
+    // False when the impactor is below the validity floor (ImpactEffects.Validity): the numbers are outside the fitted range,
+    // use a simpler model. See ColonyImpactContext.Validity for the reason.
+    bool ModelValid = true)
 {
     public double DistanceM => Exposure.DistanceM;
 }
@@ -107,6 +110,9 @@ public sealed record ColonyImpactContext(
         double rc = 0.5 * Math.Max(fx.TransientCraterDiameterM, ImpactEffects.CollinsFinalCraterDiameterM(fx.TransientCraterDiameterM));
         return new ColonyImpactContext(fx, rc, impactLatDeg, impactLonDeg, "closed form (Collins crater scaling and ejecta law)" + Describe(fx));
     }
+
+    /// <summary>Whether the closed-form effects are valid for this impactor (<see cref="ImpactEffects.Validity"/>).</summary>
+    public ImpactValidity Validity => Effects.Validity;
 
     /// <summary>"" for a plain impact; otherwise the heading and air burst in words (appended to <see cref="Source"/>).</summary>
     public static string Describe(ImpactEffects fx)
@@ -398,7 +404,7 @@ public static class ColonyDamageModel
         var exposure = Exposure(ctx, c, dist, bearing, rFoot, airDist, out bool airApplied);
         long casualties = (long)Math.Round(killComb * c.Population);
         return new ColonyDamageReport(c.Name, c.Population, rFoot, exposure, destroyedFrac, damagedFrac, killComb, casualties, main,
-            LevelOf(destroyedFrac, damagedFrac, killComb), structs, mechs, airApplied);
+            LevelOf(destroyedFrac, damagedFrac, killComb), structs, mechs, airApplied, fx.Validity.IsValid);
 
         double AirShare(DamageMechanism m)
         {
