@@ -248,7 +248,7 @@ public static class ShipLayout3DBuilder
         {
             var sec = StationHull.Section(st, st[s].X);
             ringStart[s] = verts.Count;
-            point[s] = st[s].YPort == st[s].YStarboard && st[s].ZHalf == 0f;
+            point[s] = (s == 0 || s == n - 1) && st[s].IsPoint;
             if (point[s]) { verts.Add(new Vector3(st[s].X, sec.YCentre, sec.ZCentre)); continue; }
             foreach (var (py, pz) in Profile)
                 verts.Add(new Vector3(st[s].X, sec.YCentre + py * sec.HalfY, sec.ZCentre + pz * sec.HalfZ));
@@ -427,6 +427,24 @@ public static class ShipLayout3DBuilder
     }
 
     /// <summary>Space index (0 = aft) holding X, for space bounds aft..fore.</summary>
+    /// <summary>
+    /// Phase 7: a contents block's mass. Full is volume × the material's density, else the component's mass by volume share.
+    /// <see cref="SolidSpec.ContentsMassKg"/> wins (clamped to full, with a warning), then <see cref="SolidSpec.ContentsFill"/> × full.
+    /// </summary>
+    private static float BlockMass(ShipSpec spec, ComponentSpec c, int k, SolidSpec s, MaterialSpec? mat, float bv, double vol, MaterialResolver resolver)
+    {
+        float full = mat is { } m && double.IsFinite(m.DensityKgM3) && m.DensityKgM3 > 0 ? (float)(bv * m.DensityKgM3)
+            : vol > 0 ? (float)(c.MassKg * bv / vol) : 0f;
+        if (s.ContentsMassKg is { } kg)
+        {
+            if (kg <= full) return kg;
+            resolver.Database.LogSink?.Invoke(new MaterialLogMessage(MaterialLogLevel.Warning,
+                $"Ship '{spec.Id}' component '{c.Id}' solid {k}: ContentsMassKg {kg} kg is over the block's full mass {full} kg; clamped to full."));
+            return full;
+        }
+        return s.ContentsFill is { } f ? f * full : full;
+    }
+
     private static int SpaceAt(IReadOnlyList<float> bounds, float x)
     {
         int s = 0;
@@ -477,8 +495,7 @@ public static class ShipLayout3DBuilder
                 if (!s.IsContents) continue;
                 var mat = s.MaterialKey is { } key ? resolver.ResolveKey(key, MaterialRole.Contents, $"module {c.Id} contents block {k}") : c.Contents;
                 float bv = (float)SolidGeometry.Volume(s);
-                float mass = mat is { } m && double.IsFinite(m.DensityKgM3) && m.DensityKgM3 > 0 ? (float)(bv * m.DensityKgM3)
-                    : vol > 0 ? (float)(c.MassKg * bv / vol) : 0f;
+                float mass = BlockMass(spec, c, k, s, mat, bv, vol, resolver);
                 blocks.Add(new ContentsBlock(blockIndex++, i, k, s.MaterialKey ?? c.ContentsKey, mat, bv, mass) { Solid = s });
             }
             result[i] = new Module(i, c, box, LabelOf(space))

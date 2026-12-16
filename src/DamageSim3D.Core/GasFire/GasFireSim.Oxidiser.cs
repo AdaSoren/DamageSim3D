@@ -1,4 +1,5 @@
 using DamageSim3D.Core.Ballistics;
+using DamageSim3D.Core.Model;
 
 namespace DamageSim3D.Core.GasFire;
 
@@ -58,9 +59,10 @@ public sealed partial class GasFireSim
             foreach (var rec in replay.ContentsLost)
             {
                 if (rec.BlockIndex >= 0) LeakOxidiser(rec);
-                else if (_hasMetal && state?.BurnableKg == null && rec.BurnedKg > 0f && rec.ModuleIndex >= 0 && rec.ModuleIndex < _metal.Length)
+                else if (_hasMetal && state?.BurnableKg == null && rec.ModuleIndex >= 0 && rec.ModuleIndex < _metal.Length)
                 {
-                    // No damage state: follow the records (the solver burned this much at the hit, so the fire is lit).
+                    // No damage state: follow the records. A structure record (block -1) means the fire is lit; the solver
+                    // burns nothing at the hit, but a record that says it did (an older or hand-made one) is taken off first.
                     int m = rec.ModuleIndex;
                     long u = Math.Min(_metal[m], GasUnits.ToUnits(rec.BurnedKg));
                     _metal[m] -= u; Ledger.InitialMetal -= u;
@@ -71,7 +73,7 @@ public sealed partial class GasFireSim
         if (!_hasMetal || state?.BurnableKg is not { } kg || state.MetalFire is not { } lit) return;
         for (int m = 0; m < _metal.Length; m++)
         {
-            // The damage state is the source of truth after a hit: the solver burned a share of the structure at the hit.
+            // The damage state is the source of truth after a hit (the caller may also have changed it).
             long u = GasUnits.ToUnits(kg[m]);
             if (u < _metal[m] && (_metal[m] - u) > _metal[m] * 1e-5 + 1000)
             {
@@ -197,6 +199,32 @@ public sealed partial class GasFireSim
             Refresh(b);
             if (_metal[m] <= 0) SetMetalLit(m, false, "burned out");
         }
+    }
+
+    /// <summary>
+    /// Metal fires with the gas sim off (<see cref="DamageSession"/> without the adaptive model): every lit structure
+    /// (<see cref="ShipDamageState.MetalFire"/>) burns for <paramref name="seconds"/> in normal air, at
+    /// <see cref="GasFireConfig.MetalBurnRate"/> × the material's fire.burnRateScale (the oxygen factor of normal air is 1, so
+    /// the self-oxidised share makes no difference). There is no air to use up, so it burns until it burns out; it does no
+    /// fire damage (the gas-off model has none). Returns the kg burned. A no-op for a ship without burnable structure.
+    /// </summary>
+    public static double BurnMetalWithoutGas(ShipModel ship, ShipDamageState state, GasFireConfig config, double seconds)
+    {
+        if (!(seconds > 0) || state.BurnableKg is not { } kg || state.MetalFire is not { } lit) return 0;
+        double total = 0;
+        for (int m = 0; m < kg.Length; m++)
+        {
+            if (!lit[m]) continue;
+            if (kg[m] <= 0f) { lit[m] = false; continue; }
+            var mod = ship.Modules[m];
+            double scale = mod.BurnableMaterial?.Resolution is { } r && double.IsFinite(r.BurnRateScale) && r.BurnRateScale > 0 ? r.BurnRateScale : 1;
+            double burn = Math.Min(kg[m], config.MetalBurnRate * scale * seconds);
+            float left = (float)(kg[m] - burn);
+            total += kg[m] - left;
+            kg[m] = left > 0f ? left : 0f;
+            if (kg[m] <= 0f) lit[m] = false;
+        }
+        return total;
     }
 
     private double MetalStoich(int m) =>

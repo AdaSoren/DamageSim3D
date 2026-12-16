@@ -76,8 +76,15 @@ The solver's rule at the hit is unchanged: a gas or cryogen is "vented" and a li
 ## Metal fires
 
 A module with burnable structure (`ComponentSpec.BurnableMassKg`, whose material has a heat of combustion) is lit by the solver
-at a hit, as before (`EventKind.MetalFire`). The solver still burns that hit's share at once. Afterwards, with the adaptive sim on,
-the rest burns over time:
+at a hit, as before (`EventKind.MetalFire`). **Nothing burns at the hit.** The hit that lights it sets
+`ShipDamageState.MetalFire` and adds one `ContentsLossRecord` with `BlockIndex` −1, the structure's key and 0 kg (the ignition
+marker); `ShipDamageState.BurnableKg` is unchanged. All of the structure then burns over elapsed game time.
+
+In c993db1 the solver also burned that hit's HP share of the structure at once, and half of it when the hit
+destroyed the module. The gas sim then took the damage state's lower figure as its starting point. So a destroyed magazine
+lost half its structure at the hit on every path, and with the gas sim off nothing burned after that.
+
+### With the adaptive gas sim on
 
 * **Where:** in the module's space, using that space's air (its coarse remainder).
 * **Rate:** `MetalBurnRate` × burnRateScale × ((1 − s)·φ + s) kg/s. Here s is the module's `SelfOxidisedFraction`, φ is the
@@ -97,6 +104,24 @@ the rest burns over time:
 
 Ledger: metal `InitialMetal = held + BurnedMetal`; O₂ `InitialO2 = held + vented + burned + BoundO2`.
 
+A gas sim fed records without a damage state (`GasFireSim.ApplyShot(replay)`) lights a module's metal fire from any record
+with `BlockIndex` −1. A record with `BurnedKg` > 0 (an older or hand-made one) is still taken off the metal first.
+
+### With the adaptive gas sim off
+
+`DamageSession` without the adaptive model (`adaptive: false`, or `SetAdaptive(false)`) still burns lit structure over elapsed
+time, in `AdvanceTo`, `CatchUp`, the timed `Fire(shot, gameTimeS)` and `Advance(seconds)`. It uses
+`GasFireSim.BurnMetalWithoutGas(ship, state, config, seconds)`, which a caller with its own loop can also call:
+
+* **Rate:** `MetalBurnRate` × burnRateScale kg/s, the rate in normal air (φ = 1, so the self-oxidised share makes no
+  difference).
+* **Air:** there is no air to use up, so the fire never starves; it burns until its structure is gone. `MetalFire` then goes
+  off.
+* **Damage:** none. The gas-off model has no fire damage over time for fuel either.
+
+For example, a destroyed magazine with 18.3 t of magnesium structure, at the default 0.05 kg/s: 5 kg after 100 s and all of
+it after about 4.2 days of game time. With the gas sim on, it burns at that rate or slower, as the space's oxygen allows.
+
 ## Snapshots and compatibility
 
 * **Ships without contents or burnable structure:** snapshot and determinism bytes are unchanged. With the three oxygen terms at
@@ -111,5 +136,6 @@ Ledger: metal `InitialMetal = held + BurnedMetal`; O₂ `InitialO2 = held + vent
 * A liquid oxidiser pool that boils off over time.
 * Cold boil-off gas cooling a fire.
 * A metal fire lighting fuel nearby, or being lit by a gas fire. Only hits light metal.
+* With the gas sim off: oxygen, vacuum and fire damage for metal fires (see above).
 * Oxygen partial pressure as such: the O₂ mass fraction stands in for it. The sim has one gas constant, so the mass fraction
   and the mole fraction are the same.

@@ -85,6 +85,8 @@ public static class DamageSnapshot
                     h.Add((int)so.Shape); h.Add(so.Centre); h.Add(so.Axis.X); h.Add(so.Axis.Y); h.Add(so.Length); h.Add(so.Width); h.Add(so.Height);
                     h.Add(so.Elliptic ? 1 : 0); h.Add(so.HollowLength); h.Add(so.HollowWidth); h.Add(so.SpanFrom); h.Add(so.SpanTo);
                     h.Add(so.IsContents ? 1 : 0); h.Add(so.MaterialKey ?? "");
+                    if (so.ContentsMassKg is { } cmk) { h.Add("cmass"); h.Add(cmk); }
+                    if (so.ContentsFill is { } cfl) { h.Add("cfill"); h.Add(cfl); }
                     h.Add(so.Profile?.Count ?? 0);
                     if (so.Profile != null) foreach (var q in so.Profile) { h.Add(q.X); h.Add(q.Y); }
                 }

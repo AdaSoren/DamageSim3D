@@ -25,9 +25,10 @@ public IReadOnlyList<HullStationSpec>? Stations { get; init; }   // on ShipSpec
 
 * At a station the section spans Y from `YStarboard` to `YPort` and Z from −`ZHalf` to +`ZHalf`. The engine's octagon section
   is scaled to that box. Port and starboard are separate, so a lopsided outline (a shuttlebay on one side) is lopsided in 3D.
-* The hull is linear between stations, and one octagon ring is built per station. If the first or last station has zero size
-  (`YPort == YStarboard` and `ZHalf == 0`), it becomes a point (a pointed nose or stern). Otherwise it is closed with a flat
-  cap: "transom" aft, "nose cap" fore. The mesh is watertight, and armour zones come from the facet normal and the position
+* The hull is linear between stations, and one octagon ring is built per station. If the first or last station is a point
+  within `HullStationSpec.PointTolerance` (0.01 m: width `YPort − YStarboard` and height 2·`ZHalf` both under 1 cm and
+  neither negative; `HullStationSpec.IsPoint`), it becomes an exact point at its Y centre (a pointed nose or stern), in the
+  mesh and in every section and volume. Otherwise it is closed with a flat cap: "transom" aft, "nose cap" fore. The mesh is watertight, and armour zones come from the facet normal and the position
   along the hull, as before.
 * `SectionAt`, the new `SectionOf` (which also gives the section's Y centre), `SectionArea`, `InsideHull`,
   `HullVolumeBetween` and the gas sim's spaces all come from the stations. `HullVolumeBetween` is exact for a station hull,
@@ -43,7 +44,8 @@ public IReadOnlyList<HullStationSpec>? Stations { get; init; }   // on ShipSpec
 * at least 2 stations;
 * X strictly ascending;
 * every value finite;
-* every station has `YPort > YStarboard` and `ZHalf > 0`, except that the first and last may be a point.
+* every station has `YPort > YStarboard` and `ZHalf > 0`, except that the first and last may be a point within
+  `PointTolerance`. A middle station that small is still an error.
 
 ## 2. Bulkheads: `ShipSpec.BulkheadX`
 
@@ -80,6 +82,8 @@ public sealed record SolidSpec(SolidShape Shape, Vector3 Centre, Vector2 Axis, f
     public float SpanFrom { get; init; }                  // phase 7: this block's span along Axis, 0 aft .. 1 fore
     public float SpanTo { get; init; } = 1;
     public bool IsContents { get; init; }                 // phase 7: a contents block (not in ZoneSolid3D; see below)
+    public float? ContentsMassKg { get; init; }           // phase 7, contents blocks: the block's mass, kg (null: full)
+    public float? ContentsFill { get; init; }             // phase 7, contents blocks: filled share 0..1 (null: full)
 }
 public IReadOnlyList<SolidSpec>? Solids { get; init; }   // on ComponentSpec
 ```
@@ -110,6 +114,7 @@ A component with `Solids`:
   through a hollow wall gives two module hits, one per wall. `Module.Box` is the solids' bounding box;
 * has `Module.VolumeM3` equal to the sum of its solids less their hollows (`Module.SolidsVolumeM3`). `ComponentSpec.VolumeM3` is
   left as the caller gave it. Fill density and absorption use `Module.VolumeM3`;
+* is reached by blast and fragments through its exact solids too (see below);
 * sits in the space that holds its solids' bounding-box centre X (`Module.SpaceIndex`, `Module.Space`). `Module.Compartment` is
   only a label then: Engineering for the aftmost packing compartment, Bow for the foremost, Midship otherwise.
 
@@ -118,10 +123,27 @@ where a placed module's box crosses it (with the 0.1 m module gap) and shrinks i
 packed modules are listed in the caller's component order (`Module.Index` = position). A packed component that finds no room
 is left out, as before.
 
+**Blast and fragments.** Fragment rays (burst, spall, debris-cloud tracks) were already exact, because they are rays. Blast and
+fragment reach by distance now use the exact solids as well, hollows and spans included:
+
+* `Overpressure` (a burst inside the hull, or a magazine detonation) and the external blast against exposed mounts;
+* the hit point passed on to a damaged module: the nearest point of its solids, not of its box;
+* the line-of-sight check for a blast: to that nearest point instead of the box centre;
+* the contents block chosen for a hit outside every block: the nearest by exact distance.
+
+`Module.DistanceTo(point, out nearest)` gives the distance and nearest point. `SolidGeometry.Distance(solid, point[, out
+nearest])` does the same for one solid. Box and Cylinder, whose section along the axis only changes at the hollow's ends, are
+solved in closed form. The other forms (elliptic Box, Sphere, Bell) are minimised numerically along the axis: 32 samples plus
+the profile and hollow knots, then a golden-section search to about 1e-7 of the length. The section distance is exact
+(rectangle, or ellipse by bisection). The box distance is used first as a cheap cull, since it is never more than the exact
+distance. Packed modules keep their box, so ships without `Solids` are unchanged.
+
+Cost on the Tanker: 500 mixed shots took 289.7 µs a shot with box reach and 296.9 µs with exact reach, about 2% more
+(`PulsarFeedbackTests.Tanker_ExactReach_Timing`; this machine, best of 3).
+
 Other parts of the engine still use the solids' bounding box:
 
-* blast and fragment-cloud distances;
-* the breach face recorded for the gas sim;
+* the breach face recorded for the gas sim (it is given the exact nearest point, then snapped to the box face);
 * a module's coarse gas block and its fine cells.
 
 The module's internal gas volume does come from the solids.
@@ -150,7 +172,21 @@ Every block becomes a `ContentsBlock(Index, ModuleIndex, SolidIndex, MaterialKey
 
 * `ShipModel.ContentsBlocks` lists them ship-wide, and `Module.ContentsBlocks` per module.
 * Its material is the solid's key, else the component's contents.
-* Its mass is volume × the material's density, else the component's mass by volume share.
+* Its **full mass** is volume × the material's density, else the component's mass by volume share.
+* Its **mass** (`ContentsBlock.MassKg`) is:
+  * `SolidSpec.ContentsMassKg`, the caller's kg, when set. A 1000 m³ hold carrying 2 t of tungsten says 2000 here, not the
+    19,300 t of a full hold. A mass over the full mass is clamped to it, with a warning to the material database's log
+    (`MaterialDatabase.WithLog`);
+  * else `SolidSpec.ContentsFill` × the full mass, when set;
+  * else the full mass, as before. Old ships and old snapshots are unchanged.
+
+  That mass is the block's starting `ShipDamageState.ContentsKg`, so everything lost from it (spilled, vented, burned at the
+  hit, and the oxidiser that leaks into the gas sim) comes out of the caller's mass. The model fingerprint and the snapshot
+  follow it.
+* **Validation** (`ArgumentException`, "component 'id' solid i"): `ContentsMassKg` must be finite and ≥ 0; `ContentsFill`
+  must be 0..1; they may not both be set; and both are only for a solid with `IsContents`.
+* The gas sim's fuel tanks are still filled from the config and the component's `MassKg` (`GasFireConfig.FuelMassFraction`),
+  not from the blocks, as before.
 
 Each block has its own breach flag and its own contents left (`ShipDamageState.BlockBreached`, `ShipDamageState.ContentsKg`),
 so a hole in the oxidiser half vents oxidiser and leaves the fuel half sealed.
@@ -161,7 +197,7 @@ so a hole in the oxidiser half vents oxidiser and leaves the fuel half sealed.
 `ContentsLossRecord(ModuleIndex, ModuleId, BlockIndex, MaterialKey, SpilledKg, VentedKg, BurnedKg, Time)`. It is filled by
 the solver at the hit, whether the gas sim is on or off. A shot has one record per module and block.
 
-* **Which block:** the breached block is the one whose solid holds the hit point, else the nearest. A destroyed module
+* **Which block:** the breached block is the one whose solid holds the hit point, else the nearest by exact distance. A destroyed module
   breaches every block.
 * **How much:** the block loses (kg left) × min(1, the hit's share of the module's HP + `ContentsLossOnBreach` (0.05) on the
   block's first breach). It loses everything if the module is destroyed.
@@ -194,10 +230,13 @@ It burns apart from the tank's fuel:
 
 * **Ignition:** a hit that takes `MetalIgnitionHpShare` (0.25) of the module's HP lights it, and so does a hit on a burning
   or destroyed module. The hit logs `EventKind.MetalFire` and sets `ShipDamageState.MetalFire`.
-* **At the hit:** that hit's HP share of the structure left burns (half of it when the module is destroyed). It is reported as
-  a `ContentsLossRecord` with `BlockIndex` −1 and the structure's key, and `ShipDamageState.BurnableKg` keeps the rest.
-* **Over time:** with the adaptive gas sim on, a lit metal fire keeps burning in its module's space as a second fuel species. It
-  uses that space's O₂, follows the oxygen level, and its self-oxidised share burns without air ([fire.md](fire.md)).
+* **At the hit:** nothing burns. The hit that lights it adds one `ContentsLossRecord` with `BlockIndex` −1, the structure's
+  key and 0 kg (the ignition marker); `ShipDamageState.BurnableKg` is unchanged. (In c993db1 the hit's HP share burned at
+  once, half the structure when the module was destroyed.)
+* **Over time:** with the adaptive gas sim on, a lit metal fire burns in its module's space as a second fuel species. It
+  uses that space's O₂, follows the oxygen level, and its self-oxidised share burns without air. With the gas sim off,
+  `DamageSession` burns it in normal air at `MetalBurnRate` × burnRateScale over the elapsed time until it is gone
+  ([fire.md](fire.md)).
 * **Oxidiser leaks:** a contents block whose material has `OxidiserFraction` (e.g. LOX) leaks into its space's air in the gas
   sim and feeds fires there, unless the space is open to vacuum ([fire.md](fire.md)).
 
@@ -250,6 +289,16 @@ public sealed record ContentsBlock(int Index, int ModuleIndex, int SolidIndex, s
 public static class SolidGeometry { double Volume(SolidSpec); Aabb Bounds(SolidSpec); bool Contains(SolidSpec, Vector3);
     void Intervals(SolidSpec, Vector3 origin, Vector3 dir, float tMin, float tMax, List<(float T0, float T1)>);
     IReadOnlyList<Vector2> ProfileOf(SolidSpec); List<(double, double)> Merge(List<(double, double)>); void Validate(SolidSpec, string where); }
+
+// Added after c993db1 (integration feedback)
+HullStationSpec: public const float PointTolerance = 0.01f;  public bool IsPoint { get; }
+SolidSpec: public float? ContentsMassKg { get; init; }  public float? ContentsFill { get; init; }
+SolidGeometry: public static double Distance(SolidSpec s, Vector3 p);  public static double Distance(SolidSpec s, Vector3 p, out Vector3 closest);
+Module: public float DistanceTo(Vector3 p, out Vector3 nearest);
+GasFireSim: public static double BurnMetalWithoutGas(ShipModel ship, ShipDamageState state, GasFireConfig config, double seconds);
+// Behaviour: the solver no longer burns structure at the hit (ignition record: BlockIndex -1, 0 kg); DamageSession with
+// the gas sim off burns lit structure in AdvanceTo / CatchUp / timed Fire / Advance; blast and fragment reach use exact solids;
+// an end station within PointTolerance of a point is a point.
 
 // ShipSpec
 public IReadOnlyList<HullStationSpec>? Stations { get; init; }
@@ -306,6 +355,6 @@ GasFireSim: public const int DefaultSpaceCount = 5;  public int SpaceCount { get
 
 * Mixing a breached fuel block and oxidiser block into one spill that burns without outside air. Today only
   `SelfOxidisedFraction` burns at the hit.
-* Exact solids for blast distances and the gas sim's fine cells. These still use the solids' bounding box.
+* Exact solids for the gas sim's breach faces, coarse blocks and fine cells. These still use the solids' bounding box.
 * The built-in viewer's presets are not placed ships, so it has no UI for them yet. It draws any built model in its own
   coordinates.

@@ -94,10 +94,13 @@ public sealed class DamageSession
     /// <summary>One gas / fire step (no-op when the adaptive model is off). Does not move <see cref="LastUpdatedS"/>.</summary>
     public void Step() => Gas?.Step(State);
 
-    /// <summary>Advances the gas / fire simulation by about <paramref name="seconds"/>. Returns the number of steps.</summary>
+    /// <summary>
+    /// Advances the gas / fire simulation by about <paramref name="seconds"/>. Returns the number of steps. With the gas sim
+    /// off, lit metal fires burn for <paramref name="seconds"/> (<see cref="GasFireSim.BurnMetalWithoutGas"/>) and 0 is returned.
+    /// </summary>
     public int Advance(double seconds)
     {
-        if (Gas == null) return 0;
+        if (Gas == null) { GasFireSim.BurnMetalWithoutGas(Ship, State, _config, seconds); return 0; }
         int n = (int)Math.Round(seconds / Gas.Config.Dt);
         for (int i = 0; i < n; i++) Gas.Step(State);
         return n;
@@ -121,10 +124,16 @@ public sealed class DamageSession
 
     private CatchUpResult AdvanceTo(double gameTimeS, bool exact)
     {
+        double elapsed = gameTimeS - LastUpdatedS;
         if (gameTimeS > LastUpdatedS) LastUpdatedS = gameTimeS;
         else if (!exact) return default;
         // An exact catch-up (before a hit) also settles any remainder carried from an earlier query at the same time.
-        if (Gas == null) return default;
+        if (Gas == null)
+        {
+            // Gas sim off: lit metal fires still burn over the elapsed time, in normal air.
+            if (elapsed > 0) GasFireSim.BurnMetalWithoutGas(Ship, State, _config, elapsed);
+            return default;
+        }
         return Gas.CatchUpTo(TickAt(LastUpdatedS), State, exact);
     }
 

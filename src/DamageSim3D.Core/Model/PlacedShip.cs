@@ -12,7 +12,24 @@ namespace DamageSim3D.Core.Model;
 /// <param name="YStarboard">Starboard edge of the section, metres (usually negative).</param>
 /// <param name="YPort">Port edge of the section, metres (at least <paramref name="YStarboard"/>).</param>
 /// <param name="ZHalf">Half-height of the section, metres (the section is centred on Z 0).</param>
-public sealed record HullStationSpec(float X, float YStarboard, float YPort, float ZHalf);
+public sealed record HullStationSpec(float X, float YStarboard, float YPort, float ZHalf)
+{
+    /// <summary>
+    /// An end station (first or last) whose width (<see cref="YPort"/> − <see cref="YStarboard"/>) and height (2 × <see cref="ZHalf"/>)
+    /// are both under this many metres (1 cm), and not negative, is a point (a pointed nose or stern).
+    /// </summary>
+    public const float PointTolerance = 0.01f;
+
+    /// <summary>True when the station is within <see cref="PointTolerance"/> of a point (whether it may be one depends on it being an end).</summary>
+    public bool IsPoint
+    {
+        get
+        {
+            float w = YPort - YStarboard, h = 2f * ZHalf;
+            return w >= 0f && h >= 0f && w < PointTolerance && h < PointTolerance;
+        }
+    }
+}
 
 /// <summary>A hull cross-section: the octagon's box, Y from <c>YCentre − HalfY</c> (starboard) to <c>YCentre + HalfY</c> (port).</summary>
 /// <param name="YCentre">Centre of the section in Y (0 for a symmetric hull).</param>
@@ -90,6 +107,19 @@ public sealed record SolidSpec(SolidShape Shape, Vector3 Centre, Vector2 Axis, f
     /// </summary>
     public bool IsContents { get; init; }
 
+    /// <summary>
+    /// Phase 7, contents blocks only: the block's contents mass, kg (e.g. 2 t of cargo in a 1000 m³ hold). Null: full at the
+    /// material's density (<see cref="ContentsFill"/> 1). Must be finite and ≥ 0; a mass over the full-at-density mass is
+    /// clamped to it (a warning goes to the material log). Do not set it together with <see cref="ContentsFill"/>.
+    /// </summary>
+    public float? ContentsMassKg { get; init; }
+
+    /// <summary>
+    /// Phase 7, contents blocks only: the share of the block that is filled, 0..1 (mass = fill × the full-at-density mass).
+    /// Null: full (1). Over 1 or negative is an error. Do not set it together with <see cref="ContentsMassKg"/>.
+    /// </summary>
+    public float? ContentsFill { get; init; }
+
     /// <summary>Volume of the solid's span less its hollow, m³.</summary>
     public float VolumeM3 => (float)SolidGeometry.Volume(this);
 
@@ -110,7 +140,11 @@ public sealed record SolidSpec(SolidShape Shape, Vector3 Centre, Vector2 Axis, f
 /// <param name="MaterialKey">The block's material key (its solid's, else the component's <see cref="ComponentSpec.ContentsKey"/>), or null.</param>
 /// <param name="Material">The resolved material, or null (none given).</param>
 /// <param name="VolumeM3">The block's volume, m³.</param>
-/// <param name="MassKg">The block's mass, kg: volume × the material's density, else the component's mass by volume share.</param>
+/// <param name="MassKg">
+/// The block's mass, kg: the solid's <see cref="SolidSpec.ContentsMassKg"/> (at most the full mass), else
+/// <see cref="SolidSpec.ContentsFill"/> × the full mass, else the full mass. The full mass is volume × the material's density,
+/// else the component's mass by volume share.
+/// </param>
 public sealed record ContentsBlock(int Index, int ModuleIndex, int SolidIndex, string? MaterialKey, MaterialSpec? Material, float VolumeM3, float MassKg)
 {
     /// <summary>The block's solid.</summary>
@@ -409,6 +443,194 @@ public static class SolidGeometry
     }
 
     /// <summary>Checks one solid; throws <see cref="ArgumentException"/> naming <paramref name="where"/> and the broken rule.</summary>
+    /// <summary>
+    /// Distance from <paramref name="p"/> to the solid (its span less its hollow), m: 0 inside. <paramref name="closest"/> is the
+    /// solid's nearest point (<paramref name="p"/> itself when inside). Exact for every form: piecewise-constant sections (Box,
+    /// Cylinder) are solved in closed form; for the others (elliptic Box, Sphere, Bell) the distance over the axis is minimised
+    /// numerically (sampled, then golden-section refined to about 1e-6 of the length), with the section distance exact
+    /// (rectangle, or ellipse by bisection).
+    /// </summary>
+    public static double Distance(SolidSpec s, Vector3 p, out Vector3 closest)
+    {
+        var (a, b) = Frame(s);
+        var d = p - s.Centre;
+        double pu = Vector3.Dot(d, a), pv = Vector3.Dot(d, b), pw = d.Z;
+        var (lo, hi) = Span(s);
+        double best = double.MaxValue, bu = lo, bv = 0, bw = 0;
+        void Eval(double u)
+        {
+            u = Math.Clamp(u, lo, hi);
+            var (dv, dw, d2) = SectionClosest(s, u, pv, pw);
+            double du = pu - u, f = du * du + d2;
+            if (f < best) { best = f; bu = u; bv = dv; bw = dw; }
+        }
+        double hl2 = HasHollow(s) ? s.HollowLength * 0.5 : 0;
+        bool constant = s.Shape == SolidShape.Cylinder || (s.Shape == SolidShape.Box && !s.Elliptic);
+        if (constant)
+        {
+            // The section only changes at the hollow's ends: the nearest u of each piece.
+            Eval(pu);
+            if (hl2 > 0)
+            {
+                const double e = 1e-7;
+                foreach (double u in new[] { Math.Clamp(pu, -hl2 + e, hl2 - e), Math.Min(pu, -hl2 - e), Math.Max(pu, hl2 + e) })
+                    if (u >= lo && u <= hi) Eval(u);
+            }
+        }
+        else
+        {
+            var knots = new List<double>(48) { lo, hi, pu };
+            const int N = 32;
+            for (int i = 1; i < N; i++) knots.Add(lo + (hi - lo) * i / N);
+            if (hl2 > 0) { knots.Add(-hl2 - 1e-7); knots.Add(-hl2 + 1e-7); knots.Add(hl2 - 1e-7); knots.Add(hl2 + 1e-7); }
+            if (s.Shape == SolidShape.Bell)
+            {
+                foreach (var q in ProfileOf(s)) knots.Add(-s.Length * 0.5 + q.X * s.Length);
+                if (hl2 > 0) foreach (var q in ProfileOf(s)) knots.Add(-hl2 + q.X * s.HollowLength);
+            }
+            knots.RemoveAll(u => u < lo || u > hi);
+            knots.Sort();
+            int bi = 0;
+            for (int i = 0; i < knots.Count; i++)
+            {
+                double before = best;
+                Eval(knots[i]);
+                if (best < before) bi = i;
+            }
+            // Golden-section refine on each side of the best sample.
+            foreach (var (x0, x1) in new[] { (knots[Math.Max(0, bi - 1)], knots[bi]), (knots[bi], knots[Math.Min(knots.Count - 1, bi + 1)]) })
+            {
+                double l = x0, r = x1;
+                if (r - l <= 0) continue;
+                const double g = 0.6180339887498949;
+                double c1 = r - g * (r - l), c2 = l + g * (r - l);
+                double f1 = F(c1), f2 = F(c2);
+                for (int it = 0; it < 48 && r - l > 1e-7 * Math.Max(1, s.Length); it++)
+                {
+                    if (f1 <= f2) { r = c2; c2 = c1; f2 = f1; c1 = r - g * (r - l); f1 = F(c1); }
+                    else { l = c1; c1 = c2; f1 = f2; c2 = l + g * (r - l); f2 = F(c2); }
+                }
+            }
+            double F(double u)
+            {
+                u = Math.Clamp(u, lo, hi);
+                var (dv, dw, d2) = SectionClosest(s, u, pv, pw);
+                double f = (pu - u) * (pu - u) + d2;
+                if (f < best) { best = f; bu = u; bv = dv; bw = dw; }
+                return f;
+            }
+        }
+        if (best <= 0) { closest = p; return 0; }
+        closest = s.Centre + a * (float)bu + b * (float)bv + Vector3.UnitZ * (float)bw;
+        return Math.Sqrt(best);
+    }
+
+    /// <summary>Distance from <paramref name="p"/> to the solid, m (0 inside); see <see cref="Distance(SolidSpec, Vector3, out Vector3)"/>.</summary>
+    public static double Distance(SolidSpec s, Vector3 p) => Distance(s, p, out _);
+
+    /// <summary>
+    /// The section of the solid (span less hollow) at axial position <paramref name="u"/> in the (v, w) plane: the point of it nearest
+    /// to (<paramref name="qv"/>, <paramref name="qw"/>) and the squared distance.
+    /// </summary>
+    private static (double V, double W, double D2) SectionClosest(SolidSpec s, double u, double qv, double qw)
+    {
+        var (rect, A, B) = SectionOf(s, s.Length, s.Width, u);
+        bool hollow = HasHollow(s) && Math.Abs(u) < s.HollowLength * 0.5;
+        double ha = 0, hb = 0;
+        if (hollow) (_, ha, hb) = SectionOf(s, s.HollowLength, s.HollowWidth, u);
+        if (rect)
+        {
+            // Rectangle |v| <= A, |w| <= B, less the full-height strip |v| < ha: two strips (or one rectangle).
+            double cw = Math.Clamp(qw, -B, B);
+            double cv;
+            if (!hollow || ha <= 0) cv = Math.Clamp(qv, -A, A);
+            else
+            {
+                double av = Math.Abs(qv), sg = qv < 0 ? -1 : 1;
+                cv = sg * Math.Clamp(av, Math.Min(ha, A), A);
+            }
+            return (cv, cw, (qv - cv) * (qv - cv) + (qw - cw) * (qw - cw));
+        }
+        // Ellipse (A, B), less the hollow ellipse (ha, hb).
+        bool inOuter = A > 0 && B > 0 && (qv / A) * (qv / A) + (qw / B) * (qw / B) <= 1;
+        if (inOuter)
+        {
+            bool inHollow = hollow && ha > 0 && hb > 0 && (qv / ha) * (qv / ha) + (qw / hb) * (qw / hb) < 1;
+            if (!inHollow) return (qv, qw, 0);
+            var (hv, hw) = EllipseClosest(ha, hb, qv, qw);
+            return (hv, hw, (qv - hv) * (qv - hv) + (qw - hw) * (qw - hw));
+        }
+        var (ov, ow) = EllipseClosest(A, B, qv, qw);
+        return (ov, ow, (qv - ov) * (qv - ov) + (qw - ow) * (qw - ow));
+    }
+
+    /// <summary>The form's section at u: a rectangle (half-sizes) or an ellipse (semi-axes) in (v, w); zero size outside the form.</summary>
+    private static (bool Rect, double A, double B) SectionOf(SolidSpec s, double len, double wid, double u)
+    {
+        double l2 = len * 0.5, w2 = wid * 0.5, h2 = s.Height * 0.5;
+        if (Math.Abs(u) > l2) return (true, 0, 0);
+        double su = u / l2;
+        switch (s.Shape)
+        {
+            case SolidShape.Box when !s.Elliptic: return (true, w2, h2);
+            case SolidShape.Box: return (true, w2 * Math.Sqrt(Math.Max(0, 1 - su * su)), h2);
+            case SolidShape.Cylinder: return (false, w2, h2);
+            case SolidShape.Sphere: { double k = Math.Sqrt(Math.Max(0, 1 - su * su)); return (false, w2 * k, h2 * k); }
+            default:
+            {
+                var prof = ProfileOf(s);
+                double t = Math.Clamp((u + l2) / len, 0, 1), r = 0;
+                for (int i = 0; i < prof.Count - 1; i++)
+                    if (t >= prof[i].X && t <= prof[i + 1].X) { r = WAt(prof, i, t); break; }
+                return (false, w2 * r, h2 * r);
+            }
+        }
+    }
+
+    /// <summary>Nearest point on the boundary of the ellipse (v/e0)² + (w/e1)² = 1 to (y0, y1), from inside or outside (bisection).</summary>
+    private static (double, double) EllipseClosest(double e0, double e1, double y0, double y1)
+    {
+        double s0 = y0 < 0 ? -1 : 1, s1 = y1 < 0 ? -1 : 1;
+        y0 = Math.Abs(y0); y1 = Math.Abs(y1);
+        if (e0 <= Eps && e1 <= Eps) return (0, 0);
+        if (e1 <= Eps) return (s0 * Math.Min(y0, e0), 0);
+        if (e0 <= Eps) return (0, s1 * Math.Min(y1, e1));
+        bool swap = e1 > e0;
+        if (swap) { (e0, e1) = (e1, e0); (y0, y1) = (y1, y0); }
+        double x0, x1;
+        if (y1 > 0)
+        {
+            if (y0 > 0)
+            {
+                double z0 = y0 / e0, z1 = y1 / e1, r0 = (e0 / e1) * (e0 / e1);
+                double g = z0 * z0 + z1 * z1 - 1;
+                if (Math.Abs(g) < 1e-14) { x0 = y0; x1 = y1; }
+                else
+                {
+                    // Eberly: root of (r0·z0/(s + r0))² + (z1/(s + 1))² − 1, s in [z1 − 1, √((r0 z0)² + z1²) − 1].
+                    double n0 = r0 * z0, sLo = z1 - 1, sHi = g < 0 ? 0 : Math.Sqrt(n0 * n0 + z1 * z1) - 1, sm = 0;
+                    for (int i = 0; i < 100; i++)
+                    {
+                        sm = 0.5 * (sLo + sHi);
+                        if (sm == sLo || sm == sHi) break;
+                        double a = n0 / (sm + r0), c = z1 / (sm + 1), f = a * a + c * c - 1;
+                        if (f > 0) sLo = sm; else if (f < 0) sHi = sm; else break;
+                    }
+                    x0 = r0 * y0 / (sm + r0); x1 = y1 / (sm + 1);
+                }
+            }
+            else { x0 = 0; x1 = e1; }
+        }
+        else
+        {
+            double numer = e0 * y0, denom = e0 * e0 - e1 * e1;
+            if (numer < denom) { double xd = numer / denom; x0 = e0 * xd; x1 = e1 * Math.Sqrt(Math.Max(0, 1 - xd * xd)); }
+            else { x0 = e0; x1 = 0; }
+        }
+        if (swap) (x0, x1) = (x1, x0);
+        return (s0 * x0, s1 * x1);
+    }
+
     public static void Validate(SolidSpec s, string where)
     {
         static bool F(float x) => float.IsFinite(x);
@@ -424,6 +646,14 @@ public static class SolidGeometry
         if (!(s.SpanFrom >= 0) || !(s.SpanTo <= 1) || !(s.SpanFrom < s.SpanTo))
             throw new ArgumentException($"{where}: SpanFrom and SpanTo must satisfy 0 <= SpanFrom < SpanTo <= 1 (got {s.SpanFrom}..{s.SpanTo}).");
         if (s.Elliptic && s.Shape != SolidShape.Box) throw new ArgumentException($"{where}: Elliptic is for a Box only.");
+        if ((s.ContentsMassKg != null || s.ContentsFill != null) && !s.IsContents)
+            throw new ArgumentException($"{where}: ContentsMassKg and ContentsFill are for a contents block (IsContents) only.");
+        if (s.ContentsMassKg != null && s.ContentsFill != null)
+            throw new ArgumentException($"{where}: set ContentsMassKg or ContentsFill, not both.");
+        if (s.ContentsMassKg is { } cm && !(cm >= 0f && F(cm)))
+            throw new ArgumentException($"{where}: ContentsMassKg must be finite and >= 0 (got {cm}).");
+        if (s.ContentsFill is { } cf && !(cf >= 0f && cf <= 1f))
+            throw new ArgumentException($"{where}: ContentsFill must be 0..1 (got {cf}).");
         if (s.Profile != null)
         {
             if (s.Shape != SolidShape.Bell) throw new ArgumentException($"{where}: Profile is for a Bell only.");
@@ -453,25 +683,35 @@ internal static class StationHull
                 throw new ArgumentException($"Ship '{spec.Id}': station {i} has a value that is not finite.", nameof(spec));
             if (i > 0 && !(s.X > st[i - 1].X))
                 throw new ArgumentException($"Ship '{spec.Id}': station X must be strictly ascending, aft to fore (station {i} at {s.X} after {st[i - 1].X}).", nameof(spec));
-            bool point = s.YPort == s.YStarboard && s.ZHalf == 0f;
+            bool point = s.IsPoint;
             bool box = s.YPort > s.YStarboard && s.ZHalf > 0f;
             bool end = i == 0 || i == st.Count - 1;
             if (!box && !(point && end))
                 throw new ArgumentException($"Ship '{spec.Id}': station {i} at X {s.X} needs YPort > YStarboard and ZHalf > 0 " +
-                                            "(only the first and last station may be a point: YPort == YStarboard and ZHalf == 0).", nameof(spec));
+                                            "(only the first and last station may be a point: width YPort − YStarboard and height 2·ZHalf both under " +
+                                            $"{HullStationSpec.PointTolerance} m and not negative).", nameof(spec));
         }
     }
 
     public static HullSection Section(IReadOnlyList<HullStationSpec> st, float x)
     {
-        if (x <= st[0].X) return Of(st[0]);
-        if (x >= st[^1].X) return Of(st[^1]);
+        if (x <= st[0].X) return Of(At(st, 0));
+        if (x >= st[^1].X) return Of(At(st, st.Count - 1));
         int i = 0;
         while (i < st.Count - 2 && x > st[i + 1].X) i++;
-        var a = st[i]; var b = st[i + 1];
+        var a = At(st, i); var b = At(st, i + 1);
         float t = (x - a.X) / (b.X - a.X);
         float ys = a.YStarboard + (b.YStarboard - a.YStarboard) * t, yp = a.YPort + (b.YPort - a.YPort) * t, zh = a.ZHalf + (b.ZHalf - a.ZHalf) * t;
         return new HullSection((ys + yp) * 0.5f, (yp - ys) * 0.5f, 0f, zh);
+    }
+
+    /// <summary>Station i, with an end within <see cref="HullStationSpec.PointTolerance"/> of a point made an exact point (at its centre).</summary>
+    private static HullStationSpec At(IReadOnlyList<HullStationSpec> st, int i)
+    {
+        var s = st[i];
+        if ((i != 0 && i != st.Count - 1) || !s.IsPoint || (s.YPort == s.YStarboard && s.ZHalf == 0f)) return s;
+        float yc = (s.YStarboard + s.YPort) * 0.5f;
+        return s with { YStarboard = yc, YPort = yc, ZHalf = 0f };
     }
 
     private static HullSection Of(HullStationSpec s) => new((s.YStarboard + s.YPort) * 0.5f, (s.YPort - s.YStarboard) * 0.5f, 0f, s.ZHalf);

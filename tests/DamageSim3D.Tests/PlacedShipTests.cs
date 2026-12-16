@@ -360,10 +360,11 @@ public class PlacedShipTests(ITestOutputHelper output)
         }
         Assert.NotNull(lit);
         Assert.Contains(lit!.Events, e => e.Kind == EventKind.MetalFire);
+        // Lit, not burned: one ignition record (block -1, 0 kg); the structure burns over elapsed time.
         var burned = lit.ContentsLost.Where(c => c.ModuleIndex == frame.Index && c.BlockIndex == -1).ToList();
-        Assert.NotEmpty(burned);
-        Assert.All(burned, c => { Assert.Equal("magnesium", c.MaterialKey); Assert.True(c.BurnedKg > 0f); });
-        Assert.True(state.BurnableKg![frame.Index] < 400f);
+        Assert.Single(burned);
+        Assert.All(burned, c => { Assert.Equal("magnesium", c.MaterialKey); Assert.Equal(0f, c.TotalKg); });
+        Assert.Equal(400f, state.BurnableKg![frame.Index]);
         // Structure without a heat of combustion does not burn.
         var inert = TestTargets.Build(SplitTankShip(burnable: 400f) with
         {

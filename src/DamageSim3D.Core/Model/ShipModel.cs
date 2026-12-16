@@ -140,6 +140,24 @@ public sealed record Module(
         return true;
     }
 
+    /// <summary>
+    /// Distance from <paramref name="p"/> to the hitbox, m (0 inside), and its nearest point: the exact solids for a placed module
+    /// (<see cref="SolidGeometry.Distance(SolidSpec, Vector3, out Vector3)"/>), else the box. Used for blast and fragment reach.
+    /// </summary>
+    public float DistanceTo(Vector3 p, out Vector3 nearest)
+    {
+        if (Solids is not { Count: > 0 } solids) { nearest = Vector3.Clamp(p, Box.Min, Box.Max); return Vector3.Distance(nearest, p); }
+        double best = double.MaxValue;
+        nearest = p;
+        foreach (var s in solids)
+        {
+            double d = SolidGeometry.Distance(s, p, out var q);
+            if (d < best) { best = d; nearest = q; }
+            if (d <= 0) break;
+        }
+        return (float)best;
+    }
+
     /// <summary>True when <paramref name="p"/> is inside the hitbox (a solid for a placed module, else the box).</summary>
     public bool Contains(Vector3 p) => Solids is { Count: > 0 } solids ? solids.Any(s => s.Contains(p)) : Box.Contains(p);
 

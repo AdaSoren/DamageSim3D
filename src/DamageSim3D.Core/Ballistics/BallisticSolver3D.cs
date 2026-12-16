@@ -653,18 +653,18 @@ public sealed class BallisticSolver3D
         var mods = _ship.Modules;
         for (int i = 0; i < mods.Count; i++)
         {
-            float d = mods[i].Box.DistanceTo(point);
-            if (d >= radius) continue;
+            if (!Reach(mods[i], point, radius, out float d, out var near)) continue;
             float dmg = peakDamage * (1f - d / radius) * (1f - d / radius);
             if (d > 0f)
             {
-                var c = mods[i].Box.Center;
+                // Line of sight to the box centre (packed modules, as before) or to the solids' nearest point (placed).
+                var c = mods[i].Solids is { Count: > 0 } ? near : mods[i].Box.Center;
                 var to = c - point;
                 float len = to.Length();
                 if (len > 1e-4f && _ship.Bvh.RaycastFirstPlate(point, to / len, 1e-3f, len) != null) dmg *= 0.25f;
             }
-            if (dmg > 0.5f) DamageModule(i, dmg, time, source, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max));
-            if (RecordBreaches && dmg > 15f) ModuleBreach(i, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max), 0.05f + dmg / 300f, source);
+            if (dmg > 0.5f) DamageModule(i, dmg, time, source, near);
+            if (RecordBreaches && dmg > 15f) ModuleBreach(i, near, 0.05f + dmg / 300f, source);
         }
     }
 
@@ -899,12 +899,28 @@ public sealed class BallisticSolver3D
         for (int i = 0; i < mods.Count; i++)
         {
             if (mods[i].Category is not (ComponentCategory.Weapon or ComponentCategory.Sensor)) continue;
-            float d = mods[i].Box.DistanceTo(point);
-            if (d >= radius) continue;
-            DamageModule(i, 30f * cr * (1f - d / radius), time, SegmentKind.HeFragment, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max));
-            if (RecordBreaches) ModuleBreach(i, Vector3.Clamp(point, mods[i].Box.Min, mods[i].Box.Max), 0.05f, SegmentKind.HeFragment);
+            if (!Reach(mods[i], point, radius, out float d, out var near)) continue;
+            DamageModule(i, 30f * cr * (1f - d / radius), time, SegmentKind.HeFragment, near);
+            if (RecordBreaches) ModuleBreach(i, near, 0.05f, SegmentKind.HeFragment);
         }
     }
+
+    /// <summary>
+    /// Blast / fragment reach: true when the module is within <paramref name="radius"/> of <paramref name="point"/>, with the
+    /// distance and nearest point. The box is a cheap first cull (it never overstates the distance); a placed module then uses
+    /// its exact solids (with hollows), a packed one the box.
+    /// </summary>
+    private static bool Reach(Module m, Vector3 point, float radius, out float d, out Vector3 near)
+    {
+        d = m.Box.DistanceTo(point);
+        near = Vector3.Clamp(point, m.Box.Min, m.Box.Max);
+        if (d >= radius) return false;
+        if (m.Solids is { Count: > 0 } && !BoxReachForTiming) d = m.DistanceTo(point, out near);
+        return d < radius;
+    }
+
+    /// <summary>Timing comparison only (tests): blast and fragment reach use the solids' bounding box, as before exact solids. Per thread.</summary>
+    [ThreadStatic] internal static bool BoxReachForTiming;
 
     // ---------------------------------------------------------------- fragments
 
@@ -1046,7 +1062,8 @@ public sealed class BallisticSolver3D
     /// per module and block over the shot. Of that, when the module is on fire, the
     /// self-oxidised share burns; the rest is vented (a gas or a cryogen: density below 100 kg/m³ or boiling point below 250 K)
     /// or spilled. Burnable structure lights when the hit takes <see cref="MetalIgnitionHpShare"/> of the HP, the module is on
-    /// fire or destroyed; then the hit's share of the remaining structure burns (half of it when destroyed).
+    /// fire or destroyed. None of it burns at the hit: a lit structure burns over elapsed time (docs/fire.md). The hit that
+    /// lights it adds a record with block -1 and 0 kg.
     /// </summary>
     private void ContentsHit(int index, float damage, bool destroyed, Vector3 at, float time)
     {
@@ -1062,7 +1079,7 @@ public sealed class BallisticSolver3D
                 float best = float.MaxValue;
                 foreach (var b in blocks)
                 {
-                    float d = b.Solid.Contains(at) ? -1f : b.Solid.Bounds.DistanceTo(at);
+                    float d = b.Solid.Contains(at) ? -1f : (float)SolidGeometry.Distance(b.Solid, at);
                     if (d < best) { best = d; only = b; }
                 }
             }
@@ -1091,13 +1108,12 @@ public sealed class BallisticSolver3D
             {
                 if (!_state.MetalFire[index])
                 {
+                    // Lit, not burned: the structure burns over elapsed time (GasFireSim, or DamageSession with the gas sim off).
+                    // The record (all kg 0) marks the ignition for callers and for a gas sim fed without a damage state.
                     _state.MetalFire[index] = true;
                     _replay.Events.Add(new ReplayEvent(EventKind.MetalFire, time, m.Box.Center, Note: $"{m.Name} structure burning"));
+                    ContentsLostAdd(new ContentsLossRecord(index, m.Id, -1, m.BurnableMaterialKey ?? "", 0f, 0f, 0f, time));
                 }
-                float rem = _state.BurnableKg[index];
-                float burned = rem * (destroyed ? 0.5f : frac);
-                _state.BurnableKg[index] = rem - burned;
-                if (burned > 0f) ContentsLostAdd(new ContentsLossRecord(index, m.Id, -1, m.BurnableMaterialKey ?? "", 0f, 0f, burned, time));
             }
         }
     }
