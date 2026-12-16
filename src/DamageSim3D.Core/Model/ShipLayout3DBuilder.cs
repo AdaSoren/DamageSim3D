@@ -363,6 +363,19 @@ public static class ShipLayout3DBuilder
                 throw new ArgumentException($"Ship '{spec.Id}' component '{c.Id}': SelfOxidisedFraction must be 0..1 (got {f}).", nameof(spec));
             if (c.BurnableMassKg is { } kg && !(kg >= 0f && float.IsFinite(kg)))
                 throw new ArgumentException($"Ship '{spec.Id}' component '{c.Id}': BurnableMassKg must be finite and >= 0 (got {kg}).", nameof(spec));
+            if (c.Burnables is { } bl)
+            {
+                if (c.BurnableMassKg is > 0f)
+                    throw new ArgumentException($"Ship '{spec.Id}' component '{c.Id}': give either BurnableMassKg or Burnables, not both.", nameof(spec));
+                for (int i = 0; i < bl.Count; i++)
+                {
+                    var b = bl[i] ?? throw new ArgumentException($"Ship '{spec.Id}' component '{c.Id}': Burnables[{i}] is null.", nameof(spec));
+                    if (!(b.MassKg >= 0f && float.IsFinite(b.MassKg)))
+                        throw new ArgumentException($"Ship '{spec.Id}' component '{c.Id}': Burnables[{i}].MassKg must be finite and >= 0 (got {b.MassKg}).", nameof(spec));
+                    if (b.Material == null && string.IsNullOrEmpty(b.MaterialKey))
+                        throw new ArgumentException($"Ship '{spec.Id}' component '{c.Id}': Burnables[{i}] needs a MaterialKey or a Material.", nameof(spec));
+                }
+            }
         }
     }
 
@@ -615,9 +628,22 @@ public static class ShipLayout3DBuilder
     /// <summary>Phase 7: each module's burnable structure material (only when a component sets <see cref="ComponentSpec.BurnableMassKg"/>).</summary>
     private static List<Module> WithPhase7(List<Module> modules, MaterialResolver resolver)
     {
+        int next = 0;
         for (int i = 0; i < modules.Count; i++)
         {
             var m = modules[i];
+            if (m.Spec.Burnables is { Count: > 0 } bl)
+            {
+                var blocks = new BurnableBlock[bl.Count];
+                for (int k = 0; k < bl.Count; k++)
+                {
+                    var b = bl[k];
+                    var bmat = b.Material is { } bm ? resolver.Resolve(bm, MaterialRole.Structure, $"module {m.Id} burnable {k}")
+                        : resolver.ResolveKey(b.MaterialKey!, MaterialRole.Structure, $"module {m.Id} burnable {k}");
+                    blocks[k] = new BurnableBlock(next++, i, b.MaterialKey ?? b.Material?.Key, bmat, b.MassKg);
+                }
+                modules[i] = m = m with { BurnableBlocks = blocks };
+            }
             if (m.Spec.BurnableMassKg is not > 0f) continue;
             string? key = m.Spec.BurnableMaterialKey ?? m.Spec.MaterialKey;
             var mat = m.Spec.BurnableMaterialKey is { } bk ? resolver.ResolveKey(bk, MaterialRole.Structure, $"module {m.Id} burnable structure") : m.Spec.Material;

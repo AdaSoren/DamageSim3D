@@ -188,8 +188,27 @@ public sealed record ComponentSpec(string Id, string Name, ComponentCategory Cat
     /// <summary>Phase 7: material key of the burnable structure (<see cref="BurnableMassKg"/>); null: the structure material (<see cref="MaterialKey"/> / <see cref="Material"/>).</summary>
     public string? BurnableMaterialKey { get; init; }
 
+    /// <summary>
+    /// Burnable structure by material: one entry per material block of the module (a polymer shell and a metal frame, ...).
+    /// Each burns as its own species, with its own material's heat of combustion, O₂ demand and burn rate
+    /// (docs/fire.md, "Several burnable materials per module"). Null (default): only <see cref="BurnableMassKg"/>, as before.
+    /// Cannot be combined with <see cref="BurnableMassKg"/> &gt; 0 (the builder throws).
+    /// </summary>
+    public IReadOnlyList<BurnableSpec>? Burnables { get; init; }
+
     /// <summary>True when the component has solids (it is placed, not packed).</summary>
     public bool IsPlaced => Solids is { Count: > 0 };
+}
+
+/// <summary>
+/// One burnable material block of a module (<see cref="ComponentSpec.Burnables"/>): <see cref="MassKg"/> kg of
+/// <see cref="MaterialKey"/> (resolved through the ship's material table and database) or of <see cref="Material"/> (wins when
+/// set). It burns only when its material has a heat of combustion.
+/// </summary>
+public sealed record BurnableSpec(string? MaterialKey, float MassKg)
+{
+    /// <summary>Caller material (wins over <see cref="MaterialKey"/>).</summary>
+    public MaterialSpec? Material { get; init; }
 }
 
 /// <summary>A Pulsar4X-style ship specification the 3D layout is built from.</summary>

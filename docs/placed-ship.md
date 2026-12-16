@@ -237,6 +237,8 @@ It burns apart from the tank's fuel:
   uses that space's O₂, follows the oxygen level, and its self-oxidised share burns without air. With the gas sim off,
   `DamageSession` burns it in normal air at `MetalBurnRate` × burnRateScale over the elapsed time until it is gone
   ([fire.md](fire.md)).
+* **Several materials:** `ComponentSpec.Burnables` (a list of `BurnableSpec(materialKey, kg)`) replaces the single pair, with
+  one burning species per material ([fire.md](fire.md#several-burnable-materials-per-module-componentspecburnables)).
 * **Oxidiser leaks:** a contents block whose material has `OxidiserFraction` (e.g. LOX) leaks into its space's air in the gas
   sim and feeds fires there, unless the space is open to vacuum ([fire.md](fire.md)).
 

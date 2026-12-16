@@ -114,6 +114,9 @@ public sealed record Module(
     /// <summary>Phase 7: key of <see cref="BurnableMaterial"/>, or null.</summary>
     public string? BurnableMaterialKey { get; init; }
 
+    /// <summary>Phase 7: the module's burnable material blocks (<see cref="ComponentSpec.Burnables"/>), or null.</summary>
+    public IReadOnlyList<BurnableBlock>? BurnableBlocks { get; init; }
+
     /// <summary>Phase 7: kg of structure that can burn (needs <see cref="BurnableMaterial"/> with a heat of combustion), else 0.</summary>
     public float BurnableMassKg =>
         Spec.BurnableMassKg is > 0f and var kg && BurnableMaterial is { } m && double.IsFinite(m.HeatOfCombustionJKg) && m.HeatOfCombustionJKg > 0 ? kg : 0f;
@@ -187,6 +190,16 @@ public sealed record Module(
 }
 
 /// <summary>The built 3D ship: hull + bulkhead plates, module boxes and the acceleration structure.</summary>
+/// <summary>
+/// Phase 7: one burnable material block of a module (<see cref="ComponentSpec.Burnables"/>), a fuel species of its own.
+/// <see cref="Index"/> is ship-wide (<see cref="ShipModel.BurnableBlocks"/>).
+/// </summary>
+public sealed record BurnableBlock(int Index, int ModuleIndex, string? MaterialKey, MaterialSpec? Material, float SpecMassKg)
+{
+    /// <summary>kg that can burn: <see cref="SpecMassKg"/> when the material has a heat of combustion, else 0.</summary>
+    public float MassKg => SpecMassKg > 0f && Material is { } m && double.IsFinite(m.HeatOfCombustionJKg) && m.HeatOfCombustionJKg > 0 ? SpecMassKg : 0f;
+}
+
 public sealed class ShipModel
 {
     public ShipSpec Spec { get; }
@@ -216,8 +229,11 @@ public sealed class ShipModel
     /// <summary>Phase 7: every module's contents blocks, ship-wide index order (empty when none).</summary>
     public IReadOnlyList<ContentsBlock> ContentsBlocks { get; }
 
-    /// <summary>True when the ship has phase 7 state (contents blocks or burnable structure).</summary>
-    public bool HasContentsState => ContentsBlocks.Count > 0 || Modules.Any(m => m.BurnableMassKg > 0);
+    /// <summary>Phase 7: every module's burnable material blocks (<see cref="ComponentSpec.Burnables"/>), ship-wide index order (empty when none).</summary>
+    public IReadOnlyList<BurnableBlock> BurnableBlocks { get; }
+
+    /// <summary>True when the ship has phase 7 state (contents blocks, burnable structure or burnable material blocks).</summary>
+    public bool HasContentsState => ContentsBlocks.Count > 0 || Modules.Any(m => m.BurnableMassKg > 0) || BurnableBlocks.Count > 0;
 
     /// <summary>
     /// A ship model. <paramref name="spaceBoundsX"/> / <paramref name="spaceNames"/> (null: the built-in five spaces of a hull
@@ -232,6 +248,7 @@ public sealed class ShipModel
         SpaceNames = spaceNames ?? ShipLayout3DBuilder.SpaceNames;
         if (SpaceBoundsX.Count != SpaceNames.Count + 1) throw new ArgumentException("spaceBoundsX needs one more value than spaceNames.");
         ContentsBlocks = modules.SelectMany(m => m.ContentsBlocks ?? Array.Empty<ContentsBlock>()).OrderBy(b => b.Index).ToArray();
+        BurnableBlocks = modules.SelectMany(m => m.BurnableBlocks ?? Array.Empty<BurnableBlock>()).OrderBy(b => b.Index).ToArray();
         Spec = spec;
         Plates = plates;
         Modules = modules;

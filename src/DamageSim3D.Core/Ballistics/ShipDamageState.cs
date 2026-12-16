@@ -32,8 +32,19 @@ public sealed class ShipDamageState
     /// <summary>Phase 7: whether each module's burnable structure is burning (a metal fire); null for a ship without phase 7 state.</summary>
     public bool[]? MetalFire { get; }
 
+    /// <summary>Phase 7: kg left per burnable material block (<see cref="ShipModel.BurnableBlocks"/>); null when the ship has none.</summary>
+    public float[]? BurnableBlockKg { get; }
+
+    /// <summary>Phase 7: whether each burnable material block is burning; null when the ship has none.</summary>
+    public bool[]? BurnableBlockFire { get; }
+
     public ShipDamageState(ShipModel ship)
     {
+        if (ship.BurnableBlocks.Count > 0)
+        {
+            BurnableBlockKg = ship.BurnableBlocks.Select(b => b.MassKg).ToArray();
+            BurnableBlockFire = new bool[ship.BurnableBlocks.Count];
+        }
         if (ship.HasContentsState)
         {
             ContentsKg = ship.ContentsBlocks.Select(b => b.MassKg).ToArray();
@@ -64,6 +75,8 @@ public sealed class ShipDamageState
         BlockBreached = (bool[]?)o.BlockBreached?.Clone();
         BurnableKg = (float[]?)o.BurnableKg?.Clone();
         MetalFire = (bool[]?)o.MetalFire?.Clone();
+        BurnableBlockKg = (float[]?)o.BurnableBlockKg?.Clone();
+        BurnableBlockFire = (bool[]?)o.BurnableBlockFire?.Clone();
     }
 
     public ShipDamageState Clone() => new(this);

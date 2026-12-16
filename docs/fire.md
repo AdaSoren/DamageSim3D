@@ -122,6 +122,50 @@ time, in `AdvanceTo`, `CatchUp`, the timed `Fire(shot, gameTimeS)` and `Advance(
 For example, a destroyed magazine with 18.3 t of magnesium structure, at the default 0.05 kg/s: 5 kg after 100 s and all of
 it after about 4.2 days of game time. With the gas sim on, it burns at that rate or slower, as the space's oxygen allows.
 
+## Several burnable materials per module (`ComponentSpec.Burnables`)
+
+`BurnableMassKg` gives a module one burnable structure of one material. A module built from several materials (a polymer
+shell and a magnesium frame, one block per material as Pulsar sends them) lists them instead:
+
+```csharp
+new ComponentSpec("mag", "Magazine", ComponentCategory.Magazine, massKg, volumeM3, hp)
+{
+    Burnables = new[] { new BurnableSpec("hdpe", 600f), new BurnableSpec("magnesium", 2000f), new BurnableSpec("glass", 300f) },
+};
+```
+
+* `BurnableSpec(string? MaterialKey, float MassKg) { Material }`: kg of that material. The key is resolved through the ship's
+  table and the database; a `Material` wins over the key. A block burns only when its material has a heat of combustion. The
+  glass above has none, so it is kept with 0 kg of fuel.
+* Each block is a **fuel species of its own** (`ShipModel.BurnableBlocks`, ship-wide index; `Module.BurnableBlocks`). It
+  burns with its own material's numbers, under the same rules as a metal fire:
+  * heat of combustion;
+  * O₂ demand (`StoichO2PerKg`, else `MetalStoichO2PerKg`);
+  * rate scale (`fire.burnRateScale`).
+
+  So the polymer takes about 3.4 kg of O₂ per kg and the magnesium 0.66, and both draw on the same space's air.
+* **Ignition:** each block lights by the metal-fire rule: a hit taking `MetalIgnitionHpShare` of the HP, or a hit on a burning
+  or destroyed module. A hit on a module where one block already burns also lights the others.
+  * Each ignition logs `EventKind.MetalFire` ("<module> <key> burning").
+  * It adds a `ContentsLossRecord` with 0 kg and `BlockIndex` = −2 − the block's index
+    (`BallisticSolver3D.BurnableBlockRecordIndex`; `BurnableBlockOfRecord` reads it back). −1 stays the single
+    `BurnableMassKg` structure, and ≥ 0 are contents blocks.
+* **State:** `ShipDamageState.BurnableBlockKg` and `BurnableBlockFire` (null when the ship has no blocks). With the gas sim:
+  `GasFireSim.BurnableBlockKg(block)` and `BurnableBlockBurning(block)`. The gas sim's ledger counts all species together
+  (`InitialMetal`, `BurnedMetal`, `BoundO2`).
+* **Gas sim off:** every lit block burns at `MetalBurnRate` × its rate scale in normal air, as a metal fire does.
+* **Rules:**
+  * Give `BurnableMassKg` or `Burnables`, not both: the builder throws `ArgumentException`. It also throws for a negative
+    or non-finite mass, and for a block with neither key nor material.
+  * Every block uses the metal-fire limits (`MetalMinO2Fraction` 0.08, `MetalBurnRate` × scale). A polymer that needs
+    richer air or burns faster needs that in its material's `fire.burnRateScale`. Per-material minimum O₂ is not modelled.
+  * The module's `SelfOxidisedFraction` applies to every block, as to the single structure.
+
+Snapshots: a ship with burnable blocks adds their kg and lit flags after the module section, and the blocks are in the model
+fingerprint. Ships without `Burnables` keep their exact bytes, fingerprints and results (all old tests pass unchanged). A
+snapshot taken before blocks were added does not load into the ship with blocks (different fingerprint, refused with a reason).
+The wrapper should then rebuild the session from health, as it does when a model changes.
+
 ## Snapshots and compatibility
 
 * **Ships without contents or burnable structure:** snapshot and determinism bytes are unchanged. With the three oxygen terms at

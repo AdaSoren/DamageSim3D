@@ -95,6 +95,8 @@ public static class DamageSnapshot
                 foreach (var b in blocks) { h.Add("block"); h.Add(b.MassKg); h.Add(unchecked((long)(b.Material?.ContentHash() ?? 0))); }
             if (m.Spec.SelfOxidisedFraction is { } sof) { h.Add("sof"); h.Add(sof); }
             if (m.BurnableMassKg > 0) { h.Add("burnable"); h.Add(m.BurnableMassKg); h.Add(unchecked((long)m.BurnableMaterial!.ContentHash())); }
+            if (m.BurnableBlocks is { } bbs)
+                foreach (var bb in bbs) { h.Add("bblock"); h.Add(bb.SpecMassKg); h.Add(unchecked((long)(bb.Material?.ContentHash() ?? 0))); }
         }
         if (s.IsPlaced) { h.Add("spaces"); h.Add(ship.SpaceBoundsX.Count); foreach (float x in ship.SpaceBoundsX) h.Add(x); }
         h.Add(ship.BulkheadStations.Count);
@@ -287,6 +289,13 @@ public static class DamageSnapshot
             SnapshotIO.WriteVarLong(w, s.BurnableKg!.Length);
             foreach (float kg in s.BurnableKg) w.Write(kg);
             SnapshotIO.WriteBits(w, s.MetalFire!);
+            // Burnable material blocks, only for ships that have them (in the model fingerprint).
+            if (s.BurnableBlockKg != null)
+            {
+                SnapshotIO.WriteVarLong(w, s.BurnableBlockKg.Length);
+                foreach (float kg in s.BurnableBlockKg) w.Write(kg);
+                SnapshotIO.WriteBits(w, s.BurnableBlockFire!);
+            }
         }
     }
 
@@ -320,6 +329,13 @@ public static class DamageSnapshot
             if (nm != s.BurnableKg!.Length) throw new SnapshotFormatException($"burnable module count {nm} does not match this ship ({s.BurnableKg.Length})");
             for (int i = 0; i < nm; i++) s.BurnableKg[i] = r.ReadSingle();
             SnapshotIO.ReadBits(r, s.MetalFire!);
+            if (s.BurnableBlockKg != null)
+            {
+                int nbb = SnapshotIO.ReadVarInt(r);
+                if (nbb != s.BurnableBlockKg.Length) throw new SnapshotFormatException($"burnable block count {nbb} does not match this ship ({s.BurnableBlockKg.Length})");
+                for (int i = 0; i < nbb; i++) s.BurnableBlockKg[i] = r.ReadSingle();
+                SnapshotIO.ReadBits(r, s.BurnableBlockFire!);
+            }
         }
     }
 

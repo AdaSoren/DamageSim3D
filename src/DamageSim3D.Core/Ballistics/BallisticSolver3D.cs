@@ -1173,7 +1173,37 @@ public sealed class BallisticSolver3D
                 }
             }
         }
+        if (m.BurnableBlocks is { } bbs)
+        {
+            // Burnable material blocks (ComponentSpec.Burnables): each lights by the same rule and burns as its own species.
+            // Its ignition record has BlockIndex = BurnableBlockRecordIndex(block) (−2 − the block's ship-wide index) and 0 kg.
+            var bkg = _state.BurnableBlockKg!;
+            var bfire = _state.BurnableBlockFire!;
+            bool lit = destroyed || _state.OnFire[index] || frac >= MetalIgnitionHpShare;
+            foreach (var bb in bbs)
+            {
+                if (bkg[bb.Index] <= 0f || bfire[bb.Index] || !(lit || AnyBlockBurning(bbs, bfire))) continue;
+                bfire[bb.Index] = true;
+                _replay.Events.Add(new ReplayEvent(EventKind.MetalFire, time, m.Box.Center, Note: $"{m.Name} {bb.MaterialKey} burning"));
+                ContentsLostAdd(new ContentsLossRecord(index, m.Id, BurnableBlockRecordIndex(bb.Index), bb.MaterialKey ?? "", 0f, 0f, 0f, time));
+            }
+        }
+
+        static bool AnyBlockBurning(IReadOnlyList<BurnableBlock> blocks, bool[] fire)
+        {
+            foreach (var b in blocks) if (fire[b.Index]) return true;
+            return false;
+        }
     }
+
+    /// <summary>
+    /// <see cref="ContentsLossRecord.BlockIndex"/> of a burnable material block's ignition record: −2 − the block's ship-wide
+    /// index (−1 stays the module's single <see cref="ComponentSpec.BurnableMassKg"/> structure; ≥ 0 are contents blocks).
+    /// </summary>
+    public static int BurnableBlockRecordIndex(int burnableBlock) => -2 - burnableBlock;
+
+    /// <summary>The burnable block of an ignition record (<see cref="BurnableBlockRecordIndex"/>), or -1 when the record is not one.</summary>
+    public static int BurnableBlockOfRecord(int blockIndex) => blockIndex <= -2 ? -2 - blockIndex : -1;
 
     /// <summary>Adds to the shot's record for the same module and block (one record each per shot), else appends.</summary>
     private void ContentsLostAdd(ContentsLossRecord r)
