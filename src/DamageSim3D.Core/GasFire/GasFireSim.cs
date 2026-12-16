@@ -77,6 +77,7 @@ public sealed partial class GasFireSim
     private readonly double _coolFactor;
     private int _activeFine, _patchCount, _plumeCount, _activeHoles, _plumeCells;
     private readonly List<(float D2, int X, int Y, int Z)> _candidates = new();
+    private int[]?[] _modulesNear = [];
     private int[] _bfsQueue = new int[64];
     private const int MaxEvents = 512;
     private double _ignitionTime = -1;
@@ -160,6 +161,7 @@ public sealed partial class GasFireSim
             else FillAir(b, cfg.CabinPressure, vint);
             _blocks.Add(b);
         }
+        _modulesNear = new int[]?[_blocks.Count];
     }
 
     private void FillAir(CoarseBlock b, double p, double vGas)
@@ -237,9 +239,26 @@ public sealed partial class GasFireSim
         if (b.Kind == BlockKind.Module) return b.Box.Contains(c);
         if (c.X < b.Box.Min.X || c.X > b.Box.Max.X) return false;
         if (!ShipLayout3DBuilder.InsideHull(Ship.Spec, c, 0.05f)) return false;
+        // Only modules whose X range overlaps the block's can contain a point inside it (same answer as testing them all).
         var mods = Ship.Modules;
-        for (int i = 0; i < mods.Count; i++) if (mods[i].Box.Contains(c)) return false;
+        foreach (int i in ModulesNear(b)) if (mods[i].Box.Contains(c)) return false;
         return true;
+    }
+
+    /// <summary>
+    /// Per block: the modules whose X range comes within one fine cell of the block's (ascending index). A point inside the
+    /// block can only be inside, or within <see cref="NearestModule"/>'s reach of, one of these; testing just these gives
+    /// exactly the answers of testing every module (a speed-up for long ships with many modules).
+    /// </summary>
+    private int[] ModulesNear(CoarseBlock b)
+    {
+        if (_modulesNear[b.Index] is { } cached) return cached;
+        var mods = Ship.Modules;
+        var list = new List<int>();
+        float lo = b.Box.Min.X - _h, hi = b.Box.Max.X + _h;
+        for (int i = 0; i < mods.Count; i++)
+            if (mods[i].Box.Max.X >= lo && mods[i].Box.Min.X <= hi) list.Add(i);
+        return _modulesNear[b.Index] = list.ToArray();
     }
 
     private Vector3 CellCenter(int ix, int iy, int iz) => new((ix + 0.5f) * _h, (iy + 0.5f) * _h, (iz + 0.5f) * _h);
@@ -338,7 +357,7 @@ public sealed partial class GasFireSim
         var cell = new FineCell
         {
             IX = ix, IY = iy, IZ = iz, Center = center, O2 = g.O2, Inert = g.Inert, Fuel = fuel, T = b.T,
-            AdjModule = (short)(b.Kind == BlockKind.Module ? b.ModuleIndex : NearestModule(center)),
+            AdjModule = (short)(b.Kind == BlockKind.Module ? b.ModuleIndex : NearestModule(b, center)),
         };
         for (int d = 0; d < 6; d++)
         {
@@ -360,12 +379,13 @@ public sealed partial class GasFireSim
         _activeFine++;
     }
 
-    private int NearestModule(Vector3 c)
+    /// <summary>The module within 0.75 cell of <paramref name="c"/> (a point inside <paramref name="b"/>), the last one on ties.</summary>
+    private int NearestModule(CoarseBlock b, Vector3 c)
     {
         int best = -1;
         float bestD = 0.75f * _h;
         var mods = Ship.Modules;
-        for (int i = 0; i < mods.Count; i++)
+        foreach (int i in ModulesNear(b))
         {
             float d = mods[i].Box.DistanceTo(c);
             if (d <= bestD) { bestD = d; best = i; }
@@ -628,12 +648,27 @@ public sealed partial class GasFireSim
 
         Array.Clear(_moduleBurning);
         double coarseCool = Math.Exp(-dt / Config.CoarseCoolingTimeConstant), tAmb = Config.AmbientTemperature;
-        foreach (int bi in _touched)
+        if (Config.RelaxParallelism == 1 || _touched.Count < 2)
         {
-            var b = _blocks[bi];
-            b.T = tAmb + (b.T - tAmb) * coarseCool;
-            if (b.Patch == null) continue;
-            Relax(b);
+            foreach (int bi in _touched)
+            {
+                var b = _blocks[bi];
+                b.T = tAmb + (b.T - tAmb) * coarseCool;
+                if (b.Patch == null) continue;
+                Relax(b);
+            }
+        }
+        else
+        {
+            // Cooling and relaxing a block touch only that block (its remainder and its own patch), so blocks run side by side
+            // with exactly the serial results.
+            var opts = new ParallelOptions { MaxDegreeOfParallelism = Config.RelaxParallelism > 0 ? Config.RelaxParallelism : -1 };
+            Parallel.ForEach(_touched, opts, bi =>
+            {
+                var b = _blocks[bi];
+                b.T = tAmb + (b.T - tAmb) * coarseCool;
+                if (b.Patch != null) Relax(b);
+            });
         }
         long t3 = Stopwatch.GetTimestamp();
         foreach (int bi in _touched)
@@ -986,6 +1021,33 @@ public sealed partial class GasFireSim
         }
         rc.OrderCount = tail;
         rc.TotalExposed = exposed;
+        rc.MasksValid = false;
+    }
+
+    /// <summary>Fills the route's per-cell toward / away face masks for the current layering (on first use after a rebuild).</summary>
+    private static void EnsureMasks(RouteCache rc, FinePatch p)
+    {
+        if (rc.MasksValid) return;
+        rc.MasksValid = true;
+        if (rc.TowardMask.Length < rc.Dist.Length) { rc.TowardMask = new byte[rc.Dist.Length]; rc.AwayMask = new byte[rc.Dist.Length]; }
+        var dist = rc.Dist;
+        var nbr = p.Nbr;
+        for (int k = 0; k < rc.OrderCount; k++)
+        {
+            int i = rc.Order[k];
+            int d0 = dist[i];
+            byte toward = 0, away = 0;
+            for (int d = 0; d < 6; d++)
+            {
+                int j = nbr[i * 6 + d];
+                if (j < 0) continue;
+                int dj = dist[j];
+                if (dj == d0 - 1) toward |= (byte)(1 << d);
+                else if (dj == d0 + 1) away |= (byte)(1 << d);
+            }
+            rc.TowardMask[i] = toward;
+            rc.AwayMask[i] = away;
+        }
     }
 
     /// <summary>
@@ -1011,6 +1073,7 @@ public sealed partial class GasFireSim
             return result;
         }
         EnsureRoute(rc, b, rc.MouthPos);
+        EnsureMasks(rc, p);
         int n = rc.OrderCount;
         long s = (long)(m * (b.CellGasVolume / b.GasVolume));
         if (s * n > m) s = m / n;
@@ -1025,6 +1088,8 @@ public sealed partial class GasFireSim
         double h2dt = (double)_h * _h * dt, vc = b.CellGasVolume;
         var cells = p.Cells;
         var dist = rc.Dist;
+        var toward = rc.TowardMask;
+        var nbr = p.Nbr;
         for (int k = 0; k < n; k++)
         {
             int i = order[k];
@@ -1035,15 +1100,14 @@ public sealed partial class GasFireSim
             var o = default(GasPacket);
             long moved = GasOps.Take(ref c.O2, ref c.Inert, c.T, want, ref o);
             AddSpeed(ref c, moved, vc, h2dt);
-            int d0 = dist[i];
-            if (d0 == 0) { result.Add(o); continue; }
-            int cnt = 0;
-            for (int d = 0; d < 6; d++) { int j = p.Nbr[i * 6 + d]; if (j >= 0 && dist[j] == d0 - 1) cnt++; }
-            for (int d = 0; d < 6 && cnt > 0; d++)
+            if (dist[i] == 0) { result.Add(o); continue; }
+            uint mask = toward[i];
+            int cnt = BitOperations.PopCount(mask);
+            while (mask != 0)
             {
-                int j = p.Nbr[i * 6 + d];
-                if (j < 0 || dist[j] != d0 - 1) continue;
-                inflow[j].Add(o.TakeShare(1, cnt));
+                int d = BitOperations.TrailingZeroCount(mask);
+                mask &= mask - 1;
+                inflow[nbr[i * 6 + d]].Add(o.TakeShare(1, cnt));
                 cnt--;
             }
         }
@@ -1070,6 +1134,7 @@ public sealed partial class GasFireSim
             return;
         }
         EnsureRoute(rc, b, rc.MouthPos);
+        EnsureMasks(rc, p);
         int n = rc.OrderCount;
         long m = gas.Gas;
         long s = (long)(m * (b.CellGasVolume / b.GasVolume));
@@ -1085,7 +1150,8 @@ public sealed partial class GasFireSim
         var toRem = default(GasPacket);
         double h2dt = (double)_h * _h * Config.Dt, vc = b.CellGasVolume;
         var cells = p.Cells;
-        var dist = rc.Dist;
+        var away = rc.AwayMask;
+        var nbr = p.Nbr;
         for (int k = n - 1; k >= 0; k--)
         {
             int i = order[k];
@@ -1094,21 +1160,20 @@ public sealed partial class GasFireSim
             GasOps.Put(ref c.O2, ref c.Inert, ref c.T, inf);
             long outM = inf.Gas - s;
             if (outM <= 0) continue;
-            int d0 = dist[i];
-            int cnt = 0;
-            for (int d = 0; d < 6; d++) { int j = p.Nbr[i * 6 + d]; if (j >= 0 && dist[j] == d0 + 1) cnt++; }
+            uint mask = away[i];
+            int cnt = BitOperations.PopCount(mask);
             int e = c.Exposed;
             long total = cnt + e;
             if (total == 0) continue;
             var o = default(GasPacket);
             long moved = GasOps.Take(ref c.O2, ref c.Inert, c.T, outM, ref o);
             AddSpeed(ref c, moved, vc, h2dt);
-            for (int d = 0; d < 6 && cnt > 0; d++)
+            while (mask != 0)
             {
-                int j = p.Nbr[i * 6 + d];
-                if (j < 0 || dist[j] != d0 + 1) continue;
-                inflow[j].Add(o.TakeShare(1, total));
-                total--; cnt--;
+                int d = BitOperations.TrailingZeroCount(mask);
+                mask &= mask - 1;
+                inflow[nbr[i * 6 + d]].Add(o.TakeShare(1, total));
+                total--;
             }
             if (e > 0) toRem.Add(o.TakeShare(e, total));
         }
@@ -1295,12 +1360,14 @@ public sealed partial class GasFireSim
         double pr = GasUnits.ToKg(b.O2 + b.Inert) * rT * b.T / vr;
         var toRem = default(GasPacket);
         double alpha = cfg.RelaxAlpha, alphaR = cfg.RemainderAlpha, beta = cfg.MixBeta, betaFire = cfg.FireMixBeta, kappa = cfg.ConductionKappa;
+        var nbr = p.Nbr;
         for (int i = 0; i < n; i++)
         {
             ref var ci = ref cells[i];
+            int i6 = i * 6;
             for (int d = 0; d < 6; d += 2)
             {
-                int j = p.Nbr[i * 6 + d];
+                int j = nbr[i6 + d];
                 if (j < 0) continue;
                 ref var cj = ref cells[j];
                 double dp = P[i] - P[j];

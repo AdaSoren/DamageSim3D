@@ -249,3 +249,49 @@ Measured as the wall clock for one call, Release build, one thread:
 - **Viewer:** `/usr/bin/dotnet run --project src/DamageSim3D.Viewer -c Release -- --gasbench` prints, for every preset × weapon, a hit at the fuel tank and the smoke-test aim. It steps until settled or until 60 s of simulated time. The latest table is in [gasfire-benchmark.txt](gasfire-benchmark.txt).
 - **Test:** the same benchmark runs as an opt-in test with `DAMAGESIM_BENCH=1 /usr/bin/dotnet test -c Release`. It is skipped by default.
 - **Catch-up:** `CatchUpBenchmarkTests` (same opt-in) measures elapsed-time catch-ups (cost, chopping consistency, accuracy against fixed steps) and snapshot sizes; the latest output is in [catchup-benchmark.txt](catchup-benchmark.txt).
+- **Gunship kinetic hit:** `GunshipGasBenchmarkTests.GunshipKineticHit_Timings` (same opt-in). See "Cost of a hit" below.
+
+## Cost of a hit
+
+A host that resolves a hit with `Fire` and then 2 s of steps (`Advance(2.0)`, 100 steps of 20 ms) pays for:
+
+1. **The solver**, about 0.2 ms.
+2. **Refinement around every breach** (`ApplyShot` → `AddBreach` → `Refine` / `AddCell`). A fast slug through a gunship opens 100–200 breaches and fills the fine-cell budget (about 3,400–4,000 cells).
+3. **The steps.** These are dominated by:
+   - **relaxation**: cell-to-cell exchange inside each patch, about 60% of a step;
+   - **hole flow**: draining and filling each block along the hole's layering, about 30%;
+   - **fire**: the rest.
+
+### Speed-ups (results bit for bit)
+
+The test `GunshipGasBenchmarkTests.GasSpeedups_LeaveResultsBitForBit` checks six gunship hits with 2 s of gas each: the replay bytes and the snapshot after each hit. They hash to the value taken before the speed-ups.
+
+- **Module tests limited to nearby modules.**
+  - Before: every fine cell added during refinement tested every module of the ship, once for itself and once per face to count its open faces. It also searched every module for the nearest one to heat.
+  - Now: each block keeps the list of modules whose X range comes within one cell of its own, and only those are tested. A point inside the block can only be inside, or near, one of these. The list is in index order, so ties resolve as before.
+  - Effect: a large cut in the cost of `AddCell` before the JIT has optimised the code, which is the case for the first hits of a game session. Before: 10–35 ms of refinement per hit. After: about 3 ms.
+- **Route face masks.** `Drain` and `Fill` used to look at all six faces of every cell twice per hole per step, to find the neighbours one layer nearer to or farther from the hole. Now these are bit masks, built once per layering (lazily, so snapshot loading does not pay for them).
+- **Optional parallel relaxation:** `GasFireConfig.RelaxParallelism`.
+  - 1 (the default) runs on the calling thread.
+  - More than 1 relaxes several blocks side by side, up to that many threads.
+  - 0 or less lets the thread pool choose.
+  - It is bit for bit identical for every value, because relaxing a block touches only that block (`ParallelRelax_LeavesResultsBitForBit`).
+  - It is a property, not a field, so it stays out of the config fingerprint, and snapshots load across settings.
+  - It is off by default so that a host already running ships on several threads does not get nested parallelism.
+
+### Timings
+
+Measured with `DAMAGESIM_BENCH=1`, Release, on the Tynan with a 0.5 kg tungsten slug at 15 km/s. Six hits, 15 rounds after 6 warm-up rounds. Each hit's median is taken, and the table shows the mean of those medians. The laptop was capped at 3 processors.
+
+| stage | before | after | after, RelaxParallelism 0 |
+|---|---:|---:|---:|
+| Fire, gas off | 0.18 ms | 0.18 ms | |
+| Fire, gas on | 2.69 ms | 2.29 ms | |
+| 2 s of gas steps (100) | 32.8 ms (328 µs a step) | 28.3 ms (283 µs a step) | 22.3 ms |
+| Resolve (Fire + 2 s) | 35.5 ms | 30.6 ms | 24.6 ms |
+| SaveSnapshot, gas on | 2.84 ms | 2.45 ms | |
+| TryLoadSnapshot, gas on | 1.08 ms | 1.10 ms | |
+
+The first few hits of a run, before the JIT has optimised the code, gain much more from the module filter. With the earlier benchmark, which used different hits and 3 warm-ups, `Fire` with gas on measured 18.4 ms before and 5.0 ms after.
+
+What remains is relaxation and hole flow. Both are long runs of exact integer gas moves with divisions, about 4,000 cells × 3 face pairs per step. Making them cheaper would mean changing the arithmetic, and so the results: fewer cells (`MaxActiveFineBlocks`, `MaxCellsPerPatch`), a coarser `CellSize`, or fewer seconds of gas after a hit (the host's after-hit time). These are tuning choices for the host, and they change results.

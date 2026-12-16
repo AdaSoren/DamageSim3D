@@ -207,6 +207,13 @@ internal sealed class RouteCache
     public int RootVersion = -1;
     public int Root = -1;
     public int[] Dist = Array.Empty<int>();
+    /// <summary>
+    /// Per cell (by index), the face directions to neighbours one layer nearer the hole (bit d set: <c>Nbr[i·6+d]</c> has
+    /// distance − 1) and one layer farther (distance + 1). Cached with the layering so Drain and Fill skip the face scans.
+    /// </summary>
+    public byte[] TowardMask = Array.Empty<byte>(), AwayMask = Array.Empty<byte>();
+    /// <summary>False after the layering is rebuilt until the masks are refilled.</summary>
+    public bool MasksValid;
     /// <summary>Reached cells by descending distance.</summary>
     public int[] Order = Array.Empty<int>();
     public int OrderCount;

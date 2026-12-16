@@ -21,6 +21,13 @@ public sealed class GasFireConfig
     public int PlumeReserve = 600;
     /// <summary>Cells added around a burning patch edge per patch per step.</summary>
     public int MaxGrowthPerStep = 48;
+    /// <summary>
+    /// Threads for the per-step relaxation of fine patches (docs/gasfire.md, "Cost of a hit"): 1 (default) runs on the calling
+    /// thread; more lets blocks relax side by side; 0 or less uses the thread pool's choice. Each block's relaxation reads and
+    /// writes only that block, so results are bit for bit the same for every value. A property, not a field: it is a speed
+    /// setting, not a tuning value, so it is left out of the config fingerprint and snapshots.
+    /// </summary>
+    public int RelaxParallelism { get; set; } = 1;
 
     // ---- atmosphere / contents
     public double AmbientTemperature = 293.15;
