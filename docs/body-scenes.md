@@ -133,7 +133,7 @@ and an ejecta mass of about 0.3–0.5 %. So the default scaling is in the publis
 | 100 kt nuclear, 50 m stand-off | Eroded | 0.17 | – | 0.6 % | 62 mm/s |
 | 1 Mt nuclear, 50 m stand-off | Disrupted | 1.68 | – | 84 % | 0.46 m/s |
 | 1 Mt nuclear, 150 m stand-off | Eroded | 0.67 | – | 21 % | 0.22 m/s |
-| 1 kt nuclear, contact | Cratered | 0.62 | 106 m | 18 % | 27 mm/s |
+| 1 kt nuclear, contact | Eroded | 0.62 | 106 m | 18 % | 27 mm/s |
 | 100 kt / 1 Mt nuclear, contact | SuperCatastrophic | 62 / 620 | capped | ~100 % | – |
 | 500 kg at 6 km/s (β 2.0) | Cratered | 0.003 | 17 m | 3.9e6 kg | 0.21 mm/s |
 | 10 t at 10 km/s (β 2.1) | Cratered | 0.15 | 56 m | 0.5 % | 7.6 mm/s |
