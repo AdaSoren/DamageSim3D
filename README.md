@@ -20,6 +20,12 @@ of structures destroyed by kind, casualties and the main cause, from the simulat
 See [docs/planet-impact.md](docs/planet-impact.md#colonies). An impactor can also be given a heading (the direction it comes
 from) and an air burst: see [docs/impactor-heading-airburst.md](docs/impactor-heading-airburst.md).
 
+Closed-form **body scenes** (`DamageSim3D.Core.Bodies`, microseconds per call) cover three more cases.
+`AsteroidHit` handles kinetic, chemical and nuclear (stand-off, contact, buried) hits on a rubble-pile or monolithic body: the
+crater, escaping versus re-accreted ejecta, β, Δv and spin, and integrity against Q*_D. `GroundImpact` gives the crater,
+layers, ejecta blanket and profile of a body hitting the ground. `ImpactCrossSection` is a drawable vertical section for
+colony impacts. See [docs/body-scenes.md](docs/body-scenes.md).
+
 ## Solution layout
 
 | Project | What it is |
