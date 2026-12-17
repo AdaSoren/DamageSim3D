@@ -97,6 +97,13 @@ public static class ImpactEffectConstants
     /// <summary>Drag coefficient, scale height and surface air density used for entry and the water layer (Collins).</summary>
     public const double DragCoefficient = 2, ScaleHeightM = 8_000, SurfaceAirDensity = 1;
     public const double SeaWaterDensity = 1_000;
+    /// <summary>
+    /// Drag coefficient of the impactor in the water layer: 0.877, "the drag coefficient for a rigid sphere of water in the
+    /// supersonic regime" (Collins et al. 2005, eq. 65*, citing Landau and Lifshitz 1959). Not the atmospheric 2.
+    /// </summary>
+    public const double WaterDragCoefficient = 0.877;
+    /// <summary>Water-crater scaling constant: Collins et al. (2005) use 1.365 in place of 1.161 for the transient crater in the water.</summary>
+    public const double WaterCraterCoefficient = 1.365;
     /// <summary>Target rock density for the crater scaling (kg/m³).</summary>
     public const double TargetRockDensity = 2_500;
 
@@ -500,11 +507,15 @@ public sealed class ImpactEffects
         return 1.17 * Math.Pow(transientDiameterM, 1.13) / Math.Pow(ImpactEffectConstants.ComplexCraterDiameterM, 0.13);
     }
 
-    /// <summary>Speed (m/s) left at the sea floor under <paramref name="waterDepthM"/> of water: v exp(−3 ρw C_D d / (2 ρi L sin θ)).</summary>
-    public static double SeaFloorSpeed(ImpactorSpec i, double waterDepthM)
+    /// <summary>
+    /// Speed (m/s) left at the sea floor under <paramref name="waterDepthM"/> of water: v exp(−3 ρw C_D d / (2 ρi L sin θ)),
+    /// Collins et al. (2005) eq. 65*. Before 17 Dec 2026 this used the atmospheric C_D = 2, which made the exponent 2.28× too large.
+    /// </summary>
+    /// <param name="dragCoefficient">Drag coefficient in water; default <see cref="ImpactEffectConstants.WaterDragCoefficient"/> (0.877).</param>
+    public static double SeaFloorSpeed(ImpactorSpec i, double waterDepthM, double dragCoefficient = ImpactEffectConstants.WaterDragCoefficient)
     {
         double sinT = Math.Sin(Math.Clamp(i.AngleDeg, 1, 90) * Math.PI / 180);
-        return i.SpeedMs * Math.Exp(-3 * ImpactEffectConstants.SeaWaterDensity * ImpactEffectConstants.DragCoefficient * waterDepthM
+        return i.SpeedMs * Math.Exp(-3 * ImpactEffectConstants.SeaWaterDensity * dragCoefficient * waterDepthM
                                     / (2 * i.DensityKgM3 * i.DiameterM * sinT));
     }
 

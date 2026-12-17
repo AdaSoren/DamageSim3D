@@ -78,6 +78,22 @@ public sealed record GroundImpactOptions
     /// <summary>Options passed to <see cref="ImpactEffects"/> (heading, air burst, rod and validity choices); null = their defaults.</summary>
     public ImpactEffectOptions? EffectOptions { get; init; }
 
+    // ---------------------------------------------------------------- water layer (Collins et al. 2005 and the program's tsunami notes)
+    /// <summary>Drag coefficient in the water: v_floor = v exp(−3 ρw C_D d / (2 ρi L sin θ)). Default 0.877 (Collins et al. 2005, eq. 65*).</summary>
+    public double WaterDragCoefficient { get; init; } = ImpactEffectConstants.WaterDragCoefficient;
+    /// <summary>Scaling constant of the transient crater in the water (default 1.365, in place of 1.161; Collins et al. 2005, "Effect of a water layer").</summary>
+    public double WaterCraterCoefficient { get; init; } = ImpactEffectConstants.WaterCraterCoefficient;
+    /// <summary>Density of the water (kg/m³, default 1,000): the target density of the water crater.</summary>
+    public double WaterDensityKgM3 { get; init; } = ImpactEffectConstants.SeaWaterDensity;
+    /// <summary>Maximum rim-wave amplitude = transient water crater diameter / this (default 14.1: the rim height D_tc/14.1), capped at the water depth.</summary>
+    public double RimWaveDiameterDivisor { get; init; } = 14.1;
+    /// <summary>Distance of the rim-wave maximum, in transient water crater diameters (default 0.75 = 3 D_tc / 4).</summary>
+    public double RimWavePeakDiameters { get; init; } = 0.75;
+    /// <summary>Collapse waves form only when the water is deeper than this × the impactor diameter (default 2).</summary>
+    public double CollapseWaveDepthDiameters { get; init; } = 2;
+    /// <summary>Largest collapse-wave amplitude = this × min(water crater depth, water depth) (default 0.06), at 2.5 water-crater diameters.</summary>
+    public double CollapseWaveAmplitudeFactor { get; init; } = 0.06;
+
     internal void Validate()
     {
         static void Pos(double v, string n) { if (!(double.IsFinite(v) && v > 0)) throw new ArgumentOutOfRangeException(n, v, $"{n} must be a finite number > 0"); }
@@ -89,6 +105,10 @@ public sealed record GroundImpactOptions
         if (!(ComplexFallbackDepthFraction >= 0 && ComplexFallbackDepthFraction < 1)) throw new ArgumentOutOfRangeException(nameof(ComplexFallbackDepthFraction), ComplexFallbackDepthFraction, "must be ≥ 0 and < 1");
         if (!(ContinuousBlanketRadii >= 1 && double.IsFinite(ContinuousBlanketRadii))) throw new ArgumentOutOfRangeException(nameof(ContinuousBlanketRadii), ContinuousBlanketRadii, "must be ≥ 1");
         Pos(FractureDepthFactor, nameof(FractureDepthFactor));
+        Pos(WaterDragCoefficient, nameof(WaterDragCoefficient)); Pos(WaterCraterCoefficient, nameof(WaterCraterCoefficient));
+        Pos(WaterDensityKgM3, nameof(WaterDensityKgM3)); Pos(RimWaveDiameterDivisor, nameof(RimWaveDiameterDivisor));
+        Pos(RimWavePeakDiameters, nameof(RimWavePeakDiameters)); Pos(CollapseWaveDepthDiameters, nameof(CollapseWaveDepthDiameters));
+        if (!(CollapseWaveAmplitudeFactor >= 0 && double.IsFinite(CollapseWaveAmplitudeFactor))) throw new ArgumentOutOfRangeException(nameof(CollapseWaveAmplitudeFactor), CollapseWaveAmplitudeFactor, "must be a finite number ≥ 0");
     }
 }
 
@@ -156,6 +176,59 @@ public sealed record GroundImpactResult
     public double EjectaTenCentimetreRadiusM { get; init; }
     public double EjectaOneCentimetreRadiusM { get; init; }
     public double EjectaOneMillimetreRadiusM { get; init; }
+
+    // ---------------------------------------------------------------- water layer (all 0 when the target has no water, or nothing reaches the surface)
+    /// <summary>Speed of the body at the water surface (m/s): after any air burst, before the water slows it. 0 without water.</summary>
+    public double WaterSurfaceSpeedMs { get; init; }
+    /// <summary>
+    /// Transient crater opened in the water (m across): Collins' scaling with 1.365 in place of 1.161, the water density as
+    /// the target density and the speed at the water surface. 0 without water.
+    /// </summary>
+    public double WaterTransientDiameterM { get; init; }
+    /// <summary>Depth of the transient crater in the water (m): <see cref="WaterTransientDiameterM"/> / 2√2. It can be deeper than the water.</summary>
+    public double WaterTransientDepthM { get; init; }
+    /// <summary>True when the transient water crater is at least as deep as the water, so it reaches the sea floor.</summary>
+    public bool WaterCavityReachesSeaFloor { get; init; }
+    /// <summary>Largest rim-wave amplitude (m): min(water crater diameter / 14.1, water depth), at <see cref="RimWavePeakRadiusM"/>.</summary>
+    public double RimWaveAmplitudeM { get; init; }
+    /// <summary>Distance from the centre (m) of the largest rim wave: 3/4 of the water crater diameter.</summary>
+    public double RimWavePeakRadiusM { get; init; }
+    /// <summary>Largest collapse-wave amplitude (m): 0.06 × min(water crater depth, water depth), only when the water is deeper than 2 impactor diameters; else 0.</summary>
+    public double CollapseWaveAmplitudeM { get; init; }
+    /// <summary>Distance (m) of the largest collapse wave: 2.5 water crater diameters. NaN when there is no collapse wave.</summary>
+    public double CollapseWaveRadiusM { get; init; } = double.NaN;
+
+    /// <summary>
+    /// Rim-wave amplitude (m) at distance r from the centre: the maximum inside <see cref="RimWavePeakRadiusM"/>, then falling
+    /// as 1/r. 0 without water.
+    /// </summary>
+    public double RimWaveAmplitudeAt(double r)
+    {
+        if (!(RimWaveAmplitudeM > 0)) return 0;
+        r = Math.Abs(r);
+        return r <= RimWavePeakRadiusM ? RimWaveAmplitudeM : RimWaveAmplitudeM * RimWavePeakRadiusM / r;
+    }
+
+    /// <summary>
+    /// Elevation (m, above the sea floor) of the water surface at distance r at the transient stage, for the picture: inside the
+    /// water crater a paraboloid bowl from its floor up to the rim (never below the rock surface <paramref name="rockSurfaceM"/>),
+    /// outside it the still water level plus <see cref="RimWaveAmplitudeAt"/> (drawn shape, "verify"). Without water, 0.
+    /// </summary>
+    public double WaterSurfaceAt(double r, double rockSurfaceM = 0)
+    {
+        double h = Target.WaterDepthM;
+        if (!(h > 0) || !(WaterTransientDiameterM > 0)) return h;
+        r = Math.Abs(r);
+        double rw = WaterTransientDiameterM / 2;
+        if (r < rw)
+        {
+            double x = r / rw;
+            double floor = h - WaterTransientDepthM;          // cavity floor at the centre
+            double z = floor + (h + RimWaveAmplitudeM - floor) * x * x;
+            return Math.Max(Math.Max(z, rockSurfaceM), 0);
+        }
+        return h + RimWaveAmplitudeAt(r);
+    }
 
     /// <summary>Final crater radius (m).</summary>
     public double FinalRadiusM => FinalDiameterM / 2;
@@ -241,12 +314,12 @@ public static class GroundImpact
         double dtc = 0, rockSpeed = 0;
         if (ground is not null)
         {
-            rockSpeed = target.WaterDepthM > 0 ? ImpactEffects.SeaFloorSpeed(ground, target.WaterDepthM) : ground.SpeedMs;
+            rockSpeed = target.WaterDepthM > 0 ? ImpactEffects.SeaFloorSpeed(ground, target.WaterDepthM, o.WaterDragCoefficient) : ground.SpeedMs;
             var atRock = target.WaterDepthM > 0 ? ground with { SpeedMs = rockSpeed } : ground;
             dtc = ImpactEffects.CollinsTransientCraterDiameterM(atRock, target.GravityMs2, target.DensityKgM3) * (probe.Penetration?.CraterFactor ?? 1);
         }
         var fx = new ImpactEffects(impactor, target.PlanetRadiusM, target.GravityMs2, dtc, double.NaN, o.EffectOptions);
-        return Build(fx, target, o, rockSpeed);
+        return Build(fx, target, o, rockSpeed, ground?.SpeedMs ?? 0);
     }
 
     /// <summary>
@@ -259,7 +332,9 @@ public static class GroundImpact
         ArgumentNullException.ThrowIfNull(target);
         var o = options ?? GroundImpactOptions.Default;
         o.Validate();
-        return Build(effects, target, o, effects.GroundImpactor?.SpeedMs ?? 0);
+        double surface = effects.GroundImpactor?.SpeedMs ?? 0;
+        // The effects' crater and speed are used as given (no water drag is taken off here, as before).
+        return Build(effects, target, o, surface, surface);
     }
 
     /// <summary>Final crater diameter (m) from a transient one, with the caller's transition diameter.</summary>
@@ -271,15 +346,15 @@ public static class GroundImpact
         return o.ComplexFinalCoefficient * Math.Pow(transientDiameterM, o.ComplexFinalExponent) / Math.Pow(simpleToComplexDiameterM, o.ComplexFinalExponent - 1);
     }
 
-    private static GroundImpactResult Build(ImpactEffects fx, GroundTargetSpec target, GroundImpactOptions o, double rockSpeed)
+    private static GroundImpactResult Build(ImpactEffects fx, GroundTargetSpec target, GroundImpactOptions o, double rockSpeed, double surfaceSpeed)
     {
         double dtc = fx.TransientCraterDiameterM;
         if (!(dtc > 0))
-            return new GroundImpactResult
+            return WithWater(new GroundImpactResult
             {
                 Effects = fx, Target = target, Options = o, EnergyJ = fx.EnergyJ, RockImpactSpeedMs = rockSpeed,
                 EjectaOneMetreRadiusM = double.NaN, EjectaTenCentimetreRadiusM = double.NaN, EjectaOneCentimetreRadiusM = double.NaN, EjectaOneMillimetreRadiusM = double.NaN,
-            };
+            }, fx, target, o, surfaceSpeed);
         double dtcDepth = fx.TransientCraterDepthM;
         double dfr = FinalDiameterM(dtc, target.SimpleToComplexDiameterM, o);
         bool complex = o.SimpleFinalFactor * dtc > target.SimpleToComplexDiameterM;
@@ -310,7 +385,7 @@ public static class GroundImpact
         double rtc = dtc / 2;
         double Range(double t) { double r = Math.Cbrt(a / t); return r >= rtc ? r : double.NaN; }
         double vol = 2 * Math.PI * a / rtc;
-        return new GroundImpactResult
+        return WithWater(new GroundImpactResult
         {
             Effects = fx, Target = target, Options = o, EnergyJ = fx.EnergyJ, RockImpactSpeedMs = rockSpeed,
             TransientDiameterM = dtc, TransientDepthM = dtcDepth, FinalDiameterM = dfr, FinalDepthM = depth, IsComplex = complex,
@@ -318,6 +393,32 @@ public static class GroundImpact
             EjectaAmplitudeM4 = a, EjectaVolumeM3 = vol, EjectaMassKg = vol * target.DensityKgM3,
             ContinuousBlanketRadiusM = o.ContinuousBlanketRadii * dfr / 2,
             EjectaOneMetreRadiusM = Range(1), EjectaTenCentimetreRadiusM = Range(0.1), EjectaOneCentimetreRadiusM = Range(0.01), EjectaOneMillimetreRadiusM = Range(0.001),
+        }, fx, target, o, surfaceSpeed);
+    }
+
+    /// <summary>
+    /// Adds the water layer: the transient crater in the water and the rim and collapse waves (Collins et al. 2005, "Effect of a
+    /// water layer", and the Earth Impact Effects Program's tsunami notes, eqs. 10–13). Unchanged when there is no water.
+    /// </summary>
+    private static GroundImpactResult WithWater(GroundImpactResult g, ImpactEffects fx, GroundTargetSpec target, GroundImpactOptions o, double surfaceSpeed)
+    {
+        double h = target.WaterDepthM;
+        if (!(h > 0) || fx.GroundImpactor is not { } gi || !(surfaceSpeed > 0)) return g;
+        var atSurface = gi with { SpeedMs = surfaceSpeed };
+        double dw = ImpactEffects.CollinsTransientCraterDiameterM(atSurface, target.GravityMs2, o.WaterDensityKgM3)
+                    * (o.WaterCraterCoefficient / ImpactEffectConstants.CraterCoefficient) * (fx.Penetration?.CraterFactor ?? 1);
+        double depth = dw / (2 * Math.Sqrt(2));
+        bool collapse = h > o.CollapseWaveDepthDiameters * gi.DiameterM;
+        return g with
+        {
+            WaterSurfaceSpeedMs = surfaceSpeed,
+            WaterTransientDiameterM = dw,
+            WaterTransientDepthM = depth,
+            WaterCavityReachesSeaFloor = depth >= h,
+            RimWaveAmplitudeM = Math.Min(dw / o.RimWaveDiameterDivisor, h),
+            RimWavePeakRadiusM = o.RimWavePeakDiameters * dw,
+            CollapseWaveAmplitudeM = collapse ? o.CollapseWaveAmplitudeFactor * Math.Min(depth, h) : 0,
+            CollapseWaveRadiusM = collapse ? 2.5 * dw : double.NaN,
         };
     }
 }

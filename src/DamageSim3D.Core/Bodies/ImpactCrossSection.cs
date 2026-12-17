@@ -11,7 +11,7 @@ public enum SectionCell : byte
     Fireball,
     /// <summary>Air inside the blast dome (overpressure ≥ <see cref="CrossSectionOptions.BlastLevelPa"/>).</summary>
     Blast,
-    /// <summary>Water over the target, up to the original water surface (the crater is drawn refilled).</summary>
+    /// <summary>Water over the target: in the transient water cavity and its rim wave by default, or up to the original water surface when refilled.</summary>
     Water,
     /// <summary>Ejecta deposit outside the crater rim.</summary>
     Ejecta,
@@ -46,6 +46,11 @@ public sealed record CrossSectionOptions
     public bool ShowFireball { get; init; } = true;
     /// <summary>Compass bearing (degrees) the section's +x points to; null = downrange when the impactor has a heading, else north.</summary>
     public double? BearingDeg { get; init; }
+    /// <summary>
+    /// With water, draw the transient water cavity (opened below the original water surface) and the raised rim wave outside
+    /// it (default true). False: the earlier picture, with the water filled flat up to its original surface.
+    /// </summary>
+    public bool ShowTransientWaterCavity { get; init; } = true;
 }
 
 /// <summary>
@@ -71,6 +76,12 @@ public sealed record ImpactCrossSection
     public required SectionCell[] Cells { get; init; }
     /// <summary>Elevation of the solid surface (m) at each column's centre.</summary>
     public required double[] SurfaceM { get; init; }
+    /// <summary>
+    /// Elevation of the top of the water (m, above the sea floor) at each column's centre: the cavity floor, the rim wave, or the
+    /// rock surface where the cavity has emptied the water. Equal to <see cref="SurfaceM"/> where there is no water. Null for
+    /// sections built before this was added.
+    /// </summary>
+    public double[]? WaterSurfaceM { get; init; }
     /// <summary>Fireball: centre (x, z) and radius (m); radius 0 when there is none.</summary>
     public double FireballCentreXM { get; init; }
     public double FireballCentreZM { get; init; }
@@ -113,6 +124,14 @@ public sealed record ImpactCrossSection
         double half = !double.IsNaN(o.HalfWidthM) ? o.HalfWidthM : Math.Max(Math.Max(3 * rf, 1.5 * (fbR + Math.Abs(fbX))), 100);
         double fireTop = fbR > 0 ? fbZ + fbR : 0;
         double above = !double.IsNaN(o.HeightAboveM) ? o.HeightAboveM : Math.Max(Math.Max(1.2 * fireTop, 0.25 * half), 1.5 * ground.RimHeightM);
+        double water = ground.Target.WaterDepthM;
+        bool cavity = water > 0 && o.ShowTransientWaterCavity && ground.WaterTransientDiameterM > 0;
+        if (cavity)
+        {
+            // Frame the water cavity and its rim wave: out to twice the rim-wave peak, up to the wave top.
+            if (double.IsNaN(o.HalfWidthM)) half = Math.Max(half, 2 * ground.RimWavePeakRadiusM);
+            if (double.IsNaN(o.HeightAboveM)) above = Math.Max(above, 1.1 * (water + ground.RimWaveAmplitudeM));
+        }
         double fracture = ground.Options.FractureDepthFactor * ground.TransientDepthM;
         var centre = ground.ProfileAt(0);
         double deepest = Math.Max(0, -centre.BedrockTopM) + fracture;
@@ -131,13 +150,15 @@ public sealed record ImpactCrossSection
         double dx = 2 * half / nc, dz = (above + below) / nr;
         var cells = new SectionCell[nc * nr];
         var surf = new double[nc];
-        double water = ground.Target.WaterDepthM;
         double rimR = rf;
+        var waterTop = new double[nc];
         for (int c = 0; c < nc; c++)
         {
             double x = -half + (c + 0.5) * dx, r = Math.Abs(x);
             var p = ground.ProfileAt(r);
             surf[c] = p.SurfaceM;
+            double wTop = cavity ? Math.Max(ground.WaterSurfaceAt(r, p.SurfaceM), p.SurfaceM) : water;
+            waterTop[c] = water > 0 ? Math.Max(wTop, p.SurfaceM) : p.SurfaceM;
             double reach = x >= 0 ? reachPlus : reachMinus;
             double fracBottom = rimR > 0 && r < rimR ? p.BedrockTopM - fracture * (1 - r * r / (rimR * rimR)) : p.BedrockTopM;
             for (int row = 0; row < nr; row++)
@@ -148,7 +169,7 @@ public sealed record ImpactCrossSection
                 {
                     double ddx = x - fbX, ddz = z - fbZ;
                     if (o.ShowFireball && fbR > 0 && ddx * ddx + ddz * ddz <= fbR * fbR) k = SectionCell.Fireball;
-                    else if (water > 0 && z <= water) k = SectionCell.Water;
+                    else if (water > 0 && z <= wTop) k = SectionCell.Water;
                     else if (reach > 0 && x * x + z * z <= reach * reach) k = SectionCell.Blast;
                     else k = SectionCell.Air;
                 }
@@ -165,7 +186,7 @@ public sealed record ImpactCrossSection
         return new ImpactCrossSection
         {
             Ground = ground, Columns = nc, Rows = nr, XMinM = -half, XMaxM = half, ZMinM = -below, ZMaxM = above, BearingDeg = bearing,
-            Cells = cells, SurfaceM = surf, FireballCentreXM = fbX, FireballCentreZM = fbZ, FireballRadiusM = fbR,
+            Cells = cells, SurfaceM = surf, WaterSurfaceM = waterTop, FireballCentreXM = fbX, FireballCentreZM = fbZ, FireballRadiusM = fbR,
             BlastReachPlusXM = reachPlus, BlastReachMinusXM = reachMinus,
         };
     }
